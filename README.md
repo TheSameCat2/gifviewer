@@ -56,9 +56,10 @@ How media is prepared:
   exactly what the model receives and can be previewed at
   `/api/ai/montage/<mediaId>`.
 - **Images** are resized to the configured longest edge and re-encoded as JPEG.
-- **Videos** are sampled with `ffmpeg` (bundled in the Docker image). If the
-  duration is unknown, one frame at the start is sent instead of seeking past
-  the end of the file.
+- **Videos** are sampled with Debian's `ffmpeg` (the Docker image installs it
+  from trixie security updates and refuses to build unless the package is at
+  least `7:7.1.6-0+deb13u1`). If the duration is unknown, one frame at the
+  start is sent instead of seeking past the end of the file.
 
 The model must return JSON using only the allowed vocabulary. Aliases are
 resolved to canonical tag names; unknown names and low-confidence suggestions are
@@ -155,6 +156,8 @@ GIFVIEWER_IMAGE=localhost/gifviewer:latest docker compose up
 ```
 
 CI publishes a `linux/amd64` image for the x86 Unraid host. It is not built for arm64. On Unraid, use the default x86_64 template.
+
+FFmpeg and ffprobe come from Debian trixie security updates, not a from-source build. The image is based on `node:20-trixie`, `apt-get update` runs before install, and the build fails unless the installed `ffmpeg` package is at least `7:7.1.6-0+deb13u1` (DSA-6684-1, the fix for CVE-2026-135736) and the libdav1d decoder and libwebp encoder are present.
 
 ### Volumes
 
