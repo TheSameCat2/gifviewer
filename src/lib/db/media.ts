@@ -22,6 +22,9 @@ export interface MediaRow {
   manual_order: number;
   fs_mtime: string | null;
   thumb_blurhash: string | null;
+  ai_tagged_at: string | null;
+  ai_model: string | null;
+  ai_notes: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -71,15 +74,22 @@ export const getAllMedia = listMedia;
 
 export function getAllTags(): TagRow[] {
   const db = getDb();
-  return db
-    .prepare("SELECT id, name, created_at FROM tags ORDER BY name")
-    .all() as TagRow[];
+  return db.prepare("SELECT * FROM tags ORDER BY name").all() as TagRow[];
 }
 
 export interface TagRow {
   id: number;
   name: string;
+  description: string | null;
+  category: string | null;
+  aliases: string | null;
+  ai_enabled: number;
+  sort_order: number;
   created_at: string;
+  updated_at: string | null;
+  /** Present on rows returned by getTagsForMedia(). */
+  source?: string | null;
+  confidence?: number | null;
 }
 
 export function updateMediaRating(id: number, rating: number): void {
@@ -94,7 +104,7 @@ export function getTagsForMedia(mediaId: number): TagRow[] {
   const db = getDb();
   return db
     .prepare(
-      `SELECT t.id, t.name, t.created_at
+      `SELECT t.*, mt.source, mt.confidence
        FROM tags t
        JOIN media_tags mt ON mt.tag_id = t.id
        WHERE mt.media_id = ?
@@ -108,8 +118,10 @@ export function addMediaTag(mediaId: number, tagName: string): TagRow[] {
   const trimmed = tagName.trim();
   if (!trimmed) return getTagsForMedia(mediaId);
 
-  // Insert or reuse tag (UNIQUE COLLATE NOCASE on name column handles case-insensitive reuse)
-  db.prepare("INSERT OR IGNORE INTO tags (name) VALUES (?)").run(trimmed);
+  // Insert or reuse tag (UNIQUE COLLATE NOCASE on name column handles case-insensitive reuse).
+  // Manually typed tags start out AI-disabled until the owner gives them a
+  // description (and enables them) in the tag editor.
+  db.prepare("INSERT OR IGNORE INTO tags (name, ai_enabled) VALUES (?, 0)").run(trimmed);
 
   // Get the tag id (handles case where a matching tag already exists)
   const tag = db
@@ -117,10 +129,9 @@ export function addMediaTag(mediaId: number, tagName: string): TagRow[] {
     .get(trimmed) as TagRow;
 
   if (tag) {
-    db.prepare("INSERT OR IGNORE INTO media_tags (media_id, tag_id) VALUES (?, ?)").run(
-      mediaId,
-      tag.id
-    );
+    db.prepare(
+      "INSERT OR IGNORE INTO media_tags (media_id, tag_id, source) VALUES (?, ?, 'manual')"
+    ).run(mediaId, tag.id);
   }
 
   return getTagsForMedia(mediaId);

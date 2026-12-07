@@ -14,6 +14,14 @@ services:
       - DATA_ROOT=/data
       - DB_PATH=/data/gifviewer.db
       - THUMB_ROOT=/data/thumbnails
+      # LM Studio defaults for the AI tagger. Override in .env; from inside a
+      # container use host.docker.internal, your host LAN IP, or a Tailscale
+      # serve HTTPS URL (https://machine.tailnet.ts.net).
+      - LMSTUDIO_BASE_URL=${LMSTUDIO_BASE_URL:-http://host.docker.internal:1234}
+      - LMSTUDIO_API_KEY=${LMSTUDIO_API_KEY:-}
+      - LMSTUDIO_MODEL=${LMSTUDIO_MODEL:-}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     volumes:
       - /path/to/your/media:/media:rw
       - gifviewer-data:/data

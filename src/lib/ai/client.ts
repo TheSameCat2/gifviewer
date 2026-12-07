@@ -1,0 +1,317 @@
+/**
+ * Minimal OpenAI-compatible client for LM Studio.
+ *
+ * LM Studio exposes `/v1/models` and `/v1/chat/completions`, and its native
+ * REST API at `/api/v0/models` with model type information (llm / vlm).
+ * The base URL may be entered either as `http://host:1234` or
+ * `http://host:1234/v1`; both are normalized here.
+ */
+import sharp from "sharp";
+import type { AiConnectionInfo, AiModelInfo, AiSettings } from "./types";
+
+export class LmStudioError extends Error {
+  status?: number;
+  body?: string;
+
+  constructor(message: string, status?: number, body?: string) {
+    super(message);
+    this.name = "LmStudioError";
+    this.status = status;
+    this.body = body;
+  }
+}
+
+/** Strip trailing slashes and a trailing `/v1` so URL builders are predictable. */
+export function normalizeApiRoot(baseUrl: string): string {
+  return baseUrl.trim().replace(/\/+$/, "").replace(/\/v1$/, "");
+}
+
+export function modelsUrl(baseUrl: string): string {
+  return `${normalizeApiRoot(baseUrl)}/v1/models`;
+}
+
+export function completionsUrl(baseUrl: string): string {
+  return `${normalizeApiRoot(baseUrl)}/v1/chat/completions`;
+}
+
+export function nativeModelsUrl(baseUrl: string): string {
+  return `${normalizeApiRoot(baseUrl)}/api/v0/models`;
+}
+
+function authHeaders(apiKey: string): Record<string, string> {
+  return apiKey.trim() ? { Authorization: `Bearer ${apiKey.trim()}` } : {};
+}
+
+async function safeJson(res: Response): Promise<unknown> {
+  const text = await res.text();
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw new LmStudioError(
+      `LM Studio returned non-JSON (HTTP ${res.status})`,
+      res.status,
+      text.slice(0, 500)
+    );
+  }
+}
+
+function extractErrorMessage(data: unknown, fallback: string): string {
+  if (data && typeof data === "object") {
+    const obj = data as Record<string, unknown>;
+    const err = obj.error;
+    if (typeof err === "string") return err;
+    if (err && typeof err === "object" && "message" in err) {
+      return String((err as { message: unknown }).message);
+    }
+    if (typeof obj.message === "string") return obj.message;
+  }
+  return fallback;
+}
+
+/** List models, preferring LM Studio's native endpoint for vision metadata. */
+export async function listModels(
+  settings: Pick<AiSettings, "baseUrl" | "apiKey">,
+  timeoutMs = 10_000
+): Promise<AiModelInfo[]> {
+  const headers = { ...authHeaders(settings.apiKey) };
+
+  // Native endpoint: includes `type: "vlm"` for vision models.
+  try {
+    const res = await fetch(nativeModelsUrl(settings.baseUrl), {
+      headers,
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (res.ok) {
+      const data = (await res.json()) as {
+        data?: Array<{ id?: string; type?: string; state?: string }>;
+      };
+      if (Array.isArray(data.data)) {
+        return data.data
+          .filter((m) => typeof m.id === "string")
+          .map((m) => ({
+            id: m.id as string,
+            type: m.type,
+            vision: m.type === "vlm",
+          }));
+      }
+    }
+  } catch {
+    // Fall through to the OpenAI-compatible endpoint.
+  }
+
+  const res = await fetch(modelsUrl(settings.baseUrl), {
+    headers,
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  const data = await safeJson(res);
+  if (!res.ok) {
+    throw new LmStudioError(
+      extractErrorMessage(data, `Model listing failed (HTTP ${res.status})`),
+      res.status
+    );
+  }
+  const list = (data as { data?: Array<{ id?: string }> }).data;
+  if (!Array.isArray(list)) {
+    throw new LmStudioError("Unexpected /v1/models response");
+  }
+  return list
+    .filter((m) => typeof m.id === "string")
+    .map((m) => ({ id: m.id as string }));
+}
+
+interface ChatMessage {
+  role: "system" | "user" | "assistant";
+  content:
+    | string
+    | Array<
+        | { type: "text"; text: string }
+        | { type: "image_url"; image_url: { url: string } }
+      >;
+}
+
+export interface ChatCompletionResult {
+  content: string;
+  reasoning?: string;
+  raw: unknown;
+  latencyMs: number;
+}
+
+/** POST a chat completion, retrying once without response_format if rejected. */
+export async function chatCompletion(
+  settings: AiSettings,
+  messages: ChatMessage[],
+  opts: { signal?: AbortSignal; timeoutMs?: number; jsonMode?: boolean } = {}
+): Promise<ChatCompletionResult> {
+  const timeoutMs = opts.timeoutMs ?? settings.timeoutSecs * 1000;
+  const started = Date.now();
+  const url = completionsUrl(settings.baseUrl);
+
+  const body: Record<string, unknown> = {
+    model: settings.model,
+    messages,
+    temperature: settings.temperature,
+    max_tokens: settings.maxTokens,
+    stream: false,
+  };
+  if (opts.jsonMode ?? settings.jsonMode) {
+    body.response_format = { type: "json_object" };
+  }
+  if (settings.reasoningEffort && settings.reasoningEffort !== "default") {
+    body.reasoning_effort = settings.reasoningEffort;
+  }
+
+  const doFetch = async (withJsonMode: boolean): Promise<Response> => {
+    const payload = { ...body };
+    if (!withJsonMode) delete payload.response_format;
+    const signals: AbortSignal[] = [AbortSignal.timeout(timeoutMs)];
+    if (opts.signal) signals.push(opts.signal);
+    return fetch(url, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        ...authHeaders(settings.apiKey),
+      },
+      body: JSON.stringify(payload),
+      signal: AbortSignal.any(signals),
+    });
+  };
+
+  let res = await doFetch(opts.jsonMode ?? settings.jsonMode);
+  let data = await safeJson(res);
+
+  if (!res.ok && body.response_format) {
+    const message = extractErrorMessage(data, "");
+    if (/response_format|json_object|json mode|unsupported/i.test(message)) {
+      res = await doFetch(false);
+      data = await safeJson(res);
+    }
+  }
+
+  if (!res.ok) {
+    throw new LmStudioError(
+      extractErrorMessage(data, `Chat completion failed (HTTP ${res.status})`),
+      res.status,
+      typeof data === "object" ? JSON.stringify(data).slice(0, 800) : undefined
+    );
+  }
+
+  const choice = (
+    data as {
+      choices?: Array<{
+        message?: {
+          content?: string | Array<{ type?: string; text?: string }>;
+          reasoning_content?: string;
+          reasoning?: string;
+        };
+      }>;
+    }
+  ).choices?.[0];
+  if (!choice?.message) {
+    throw new LmStudioError("LM Studio response had no choices");
+  }
+
+  let content = "";
+  if (typeof choice.message.content === "string") {
+    content = choice.message.content;
+  } else if (Array.isArray(choice.message.content)) {
+    content = choice.message.content
+      .map((part) => (typeof part?.text === "string" ? part.text : ""))
+      .join("");
+  }
+
+  return {
+    content,
+    reasoning: choice.message.reasoning_content ?? choice.message.reasoning,
+    raw: data,
+    latencyMs: Date.now() - started,
+  };
+}
+
+/** 64x64 checkerboard PNG used to verify the selected model accepts images. */
+async function buildProbeImage(): Promise<string> {
+  const size = 64;
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}">
+    <rect width="${size}" height="${size}" fill="#1d4ed8"/>
+    <rect width="32" height="32" fill="#f59e0b"/>
+    <rect x="32" y="32" width="32" height="32" fill="#f59e0b"/>
+  </svg>`;
+  const buffer = await sharp(Buffer.from(svg)).png().toBuffer();
+  return `data:image/png;base64,${buffer.toString("base64")}`;
+}
+
+/**
+ * Test connectivity (model listing) and, when a model is selected, verify that
+ * the model accepts an image and returns a short answer.
+ */
+export async function testConnection(
+  settings: AiSettings
+): Promise<AiConnectionInfo> {
+  const started = Date.now();
+  const baseUrl = normalizeApiRoot(settings.baseUrl);
+  try {
+    const models = await listModels(settings);
+    const result: AiConnectionInfo = {
+      ok: true,
+      baseUrl,
+      models,
+      checkedAt: new Date().toISOString(),
+      latencyMs: Date.now() - started,
+    };
+    if (!settings.model) {
+      return {
+        ...result,
+        ok: false,
+        error: "Server reachable, but no model selected.",
+      };
+    }
+    if (!models.some((m) => m.id === settings.model)) {
+      return {
+        ...result,
+        ok: false,
+        error: `Model "${settings.model}" is not loaded on the server.`,
+      };
+    }
+
+    const image = await buildProbeImage();
+    const chat = await chatCompletion(
+      { ...settings, maxTokens: 512, jsonMode: false, temperature: 0 },
+      [
+        {
+          role: "system",
+          content:
+            "You are a connectivity probe. Answer with one short sentence.",
+        },
+        {
+          role: "user",
+          content: [
+            {
+              type: "text",
+              text: "Describe the colors in this image in five words or fewer.",
+            },
+            { type: "image_url", image_url: { url: image } },
+          ],
+        },
+      ],
+      { timeoutMs: 90_000 }
+    );
+    const sample = chat.content.trim().slice(0, 300);
+    return {
+      ...result,
+      ok: sample.length > 0,
+      visionOk: sample.length > 0,
+      sample,
+      latencyMs: Date.now() - started,
+      error: sample.length > 0 ? undefined : "Model returned an empty answer.",
+    };
+  } catch (error) {
+    return {
+      ok: false,
+      baseUrl,
+      error: error instanceof Error ? error.message : String(error),
+      checkedAt: new Date().toISOString(),
+      latencyMs: Date.now() - started,
+    };
+  }
+}
+
+export type { ChatMessage };

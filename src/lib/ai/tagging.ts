@@ -1,0 +1,312 @@
+/**
+ * Prompt construction, model-response parsing, and applying AI tags.
+ */
+import type { MediaRow } from "@/lib/db/media";
+import type { TagDefinition } from "./types";
+import type { AiSettings } from "./types";
+import { buildVocabularyIndex, attachAiTags, markMediaAiTagged } from "@/lib/db/tags";
+import { buildMediaImagePayload } from "./montage";
+import { chatCompletion, type ChatMessage } from "./client";
+
+export interface ModelTagSuggestion {
+  tag: TagDefinition;
+  confidence: number;
+  rawName: string;
+}
+
+export interface TagMediaResult {
+  suggestions: ModelTagSuggestion[];
+  applied: TagDefinition[];
+  notes: string | null;
+  warnings: string[];
+  rawContent: string;
+  latencyMs: number;
+  montage: {
+    width: number;
+    height: number;
+    frameCount: number;
+    kind: string;
+  };
+}
+
+/** Format the full allowed vocabulary for the prompt. */
+export function formatVocabulary(vocabulary: TagDefinition[]): string {
+  const byCategory = new Map<string, TagDefinition[]>();
+  for (const tag of vocabulary) {
+    const category = tag.category?.trim() || "Other";
+    const list = byCategory.get(category) ?? [];
+    list.push(tag);
+    byCategory.set(category, list);
+  }
+  const lines: string[] = [];
+  for (const [category, tags] of byCategory) {
+    lines.push(`## ${category}`);
+    for (const tag of tags) {
+      const parts = [`- ${tag.name}`];
+      if (tag.description) parts.push(`: ${tag.description}`);
+      if (tag.aliases) parts.push(` (aliases: ${tag.aliases})`);
+      lines.push(parts.join(""));
+    }
+  }
+  return lines.join("\n");
+}
+
+export function buildSystemPrompt(settings: AiSettings): string {
+  const base = `You are an expert visual tagger for a private adult media library. You are given one image: either a montage of frames sampled from an animated clip (frames are numbered in reading order) or a single still image.
+
+Respond with STRICT JSON only — no markdown, no code fences, no commentary outside the JSON:
+{"tags":[{"name":"<exact allowed tag>","confidence":0.0}],"notes":"one short sentence"}
+
+Rules:
+- Use ONLY tags from the ALLOWED TAGS list. Return the canonical tag name exactly as written. Aliases are listed only to help you recognise a tag; never return an alias.
+- Return at most ${settings.maxTags} tags. Prefer a few confident tags over many speculative ones.
+- Tags are additive: include ethnicity/appearance, hair, body/breasts, the sex act(s), position, setting, and production style only when clearly visible.
+- For a montage, consider all frames; a tag applies if it is clearly shown in at least one frame.
+- Do not infer a tag from filename or framing alone; only tag what is visually evident.
+- confidence is a number from 0 to 1.
+- If the media is not adult content or cannot be classified, return {"tags":[],"notes":"reason"}.
+- Never mention or describe minors; if a subject appears underage, return no tags and set notes to "possible minor - excluded".`;
+  const extra = settings.promptNotes.trim();
+  return extra ? `${base}\n\nAdditional instructions from the library owner:\n${extra}` : base;
+}
+
+export function buildUserPrompt(
+  media: MediaRow,
+  vocabulary: TagDefinition[],
+  existingTags: string[]
+): string {
+  const kindLabel =
+    media.media_type === "animated"
+      ? "animated clip (montage of sampled frames)"
+      : media.media_type === "video"
+        ? "video (montage of sampled frames)"
+        : "still image";
+
+  const context: string[] = [
+    `Media type: ${kindLabel}.`,
+    media.width && media.height ? `Source dimensions: ${media.width}x${media.height}.` : "",
+    existingTags.length > 0
+      ? `Tags already applied by a human (do not repeat them, but use them as context): ${existingTags.join(", ")}.`
+      : "",
+  ].filter(Boolean);
+
+  return `${context.join("\n")}
+
+ALLOWED TAGS (canonical name: description (aliases)):
+${formatVocabulary(vocabulary)}
+
+Classify the attached image using only the allowed tags. Return JSON only.`;
+}
+
+interface ParsedResponse {
+  suggestions: Array<{ name: string; confidence: number }>;
+  notes: string | null;
+}
+
+function coerceConfidence(value: unknown): number {
+  const n = typeof value === "number" ? value : Number(value);
+  if (!Number.isFinite(n)) return 0.5;
+  if (n > 1 && n <= 100) return n / 100;
+  return Math.min(1, Math.max(0, n));
+}
+
+/** Extract and parse the JSON object returned by the model. */
+export function parseModelResponse(content: string): ParsedResponse {
+  let text = content.trim();
+  if (!text) throw new Error("Model returned an empty response");
+
+  // Strip code fences / leading prose by locating the outermost JSON object.
+  const first = text.indexOf("{");
+  const last = text.lastIndexOf("}");
+  if (first >= 0 && last > first) {
+    text = text.slice(first, last + 1);
+  }
+  text = text
+    .replace(/^```(?:json)?/i, "")
+    .replace(/```$/, "")
+    .trim();
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    throw new Error(`Model response was not valid JSON: ${content.slice(0, 240)}`);
+  }
+  if (!parsed || typeof parsed !== "object") {
+    throw new Error("Model response JSON was not an object");
+  }
+  const obj = parsed as Record<string, unknown>;
+  const rawTags = obj.tags;
+  const suggestions: Array<{ name: string; confidence: number }> = [];
+
+  const pushTag = (value: unknown) => {
+    if (typeof value === "string") {
+      if (value.trim()) suggestions.push({ name: value.trim(), confidence: 0.7 });
+      return;
+    }
+    if (value && typeof value === "object") {
+      const tag = value as Record<string, unknown>;
+      const name =
+        typeof tag.name === "string"
+          ? tag.name
+          : typeof tag.tag === "string"
+            ? tag.tag
+            : typeof tag.label === "string"
+              ? tag.label
+              : "";
+      if (!name.trim()) return;
+      suggestions.push({
+        name: name.trim(),
+        confidence: coerceConfidence(tag.confidence ?? tag.score ?? tag.probability),
+      });
+    }
+  };
+
+  if (Array.isArray(rawTags)) rawTags.forEach(pushTag);
+  else if (typeof rawTags === "string") {
+    rawTags
+      .split(",")
+      .map((t) => t.trim())
+      .filter(Boolean)
+      .forEach((t) => suggestions.push({ name: t, confidence: 0.7 }));
+  }
+
+  const notes =
+    typeof obj.notes === "string"
+      ? obj.notes.slice(0, 500)
+      : typeof obj.reason === "string"
+        ? obj.reason.slice(0, 500)
+        : null;
+
+  return { suggestions, notes };
+}
+
+/** Resolve model suggestions against the vocabulary, de-duplicate, and cap. */
+export function resolveSuggestions(
+  parsed: ParsedResponse,
+  vocabulary: TagDefinition[],
+  settings: AiSettings
+): { matched: ModelTagSuggestion[]; warnings: string[] } {
+  const { byKey, byAlias } = buildVocabularyIndex(vocabulary);
+  const seen = new Map<number, ModelTagSuggestion>();
+  const warnings: string[] = [];
+
+  for (const suggestion of parsed.suggestions) {
+    const key = suggestion.name
+      .toLowerCase()
+      .replace(/[_-]+/g, " ")
+      .replace(/[^a-z0-9 ]+/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+    const tag = byKey.get(key) ?? byAlias.get(key);
+    if (!tag) {
+      warnings.push(`Unknown tag ignored: ${suggestion.name}`);
+      continue;
+    }
+    if (suggestion.confidence < settings.minConfidence) {
+      warnings.push(
+        `Low confidence tag ignored: ${tag.name} (${suggestion.confidence.toFixed(2)})`
+      );
+      continue;
+    }
+    const existing = seen.get(tag.id);
+    if (!existing || suggestion.confidence > existing.confidence) {
+      seen.set(tag.id, {
+        tag,
+        confidence: suggestion.confidence,
+        rawName: suggestion.name,
+      });
+    }
+  }
+
+  const matched = Array.from(seen.values())
+    .sort((a, b) => b.confidence - a.confidence)
+    .slice(0, settings.maxTags);
+  return { matched, warnings };
+}
+
+/**
+ * Send one media item to the vision model, parse the response, and (unless
+ * `apply` is false) persist the tags plus AI bookkeeping.
+ */
+export async function tagMediaWithModel(
+  media: MediaRow,
+  settings: AiSettings,
+  vocabulary: TagDefinition[],
+  options: {
+    existingTags?: string[];
+    signal?: AbortSignal;
+    apply?: boolean;
+  } = {}
+): Promise<TagMediaResult> {
+  if (vocabulary.length === 0) {
+    throw new Error(
+      "No AI-enabled tags in the vocabulary. Add tags in the tag editor first."
+    );
+  }
+  if (!settings.model) throw new Error("No model selected");
+
+  const payload = await buildMediaImagePayload(media, settings);
+  const messages: ChatMessage[] = [
+    { role: "system", content: buildSystemPrompt(settings) },
+    {
+      role: "user",
+      content: [
+        {
+          type: "text",
+          text: buildUserPrompt(media, vocabulary, options.existingTags ?? []),
+        },
+        { type: "image_url", image_url: { url: payload.dataUrl } },
+      ],
+    },
+  ];
+
+  const completion = await chatCompletion(settings, messages, {
+    signal: options.signal,
+  });
+  // Reasoning models (e.g. Qwen 4) may spend the whole token budget on
+  // reasoning and leave `content` empty. Fall back to extracting JSON from
+  // the reasoning text rather than failing the item outright.
+  const finalContent = completion.content.trim()
+    ? completion.content
+    : (completion.reasoning ?? "").trim();
+  if (!finalContent) {
+    throw new Error(
+      `Model returned no final answer (possibly out of tokens). Increase Max tokens (currently ${settings.maxTokens}).`
+    );
+  }
+  const parsed = parseModelResponse(finalContent);
+  const { matched, warnings } = resolveSuggestions(parsed, vocabulary, settings);
+
+  if (options.apply !== false) {
+    if (matched.length > 0) {
+      const confidenceByTagId = new Map(
+        matched.map((m) => [m.tag.id, m.confidence])
+      );
+      attachAiTags(
+        media.id,
+        matched.map((m) => m.tag.id),
+        confidenceByTagId,
+        settings.model,
+        parsed.notes
+      );
+    } else {
+      markMediaAiTagged(media.id, settings.model, parsed.notes);
+    }
+  }
+
+  return {
+    suggestions: matched,
+    applied: matched.map((m) => m.tag),
+    notes: parsed.notes,
+    warnings,
+    rawContent: completion.content.slice(0, 4000),
+    latencyMs: completion.latencyMs,
+    montage: {
+      width: payload.width,
+      height: payload.height,
+      frameCount: payload.frameCount,
+      kind: payload.kind,
+    },
+  };
+}

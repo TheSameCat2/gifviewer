@@ -8,12 +8,15 @@ import { motion } from "motion/react";
 import {
   ChevronLeftIcon,
   ChevronRightIcon,
+  SparklesIcon,
   StarIcon,
+  TagsIcon,
   XIcon,
 } from "lucide-react";
 import { MediaRow, TagRow } from "@/lib/db/media";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import { TagEditorDialog } from "@/components/tags/TagEditorDialog";
 
 interface FolderOption {
   id: number;
@@ -32,6 +35,11 @@ interface FullscreenViewerProps {
 
 function isVideoMime(mimeType: string | null): boolean {
   return mimeType === "video/webm";
+}
+
+/** Animated items get an AI montage preview (several frames are sampled). */
+function isAnimatedMime(mimeType: string | null): boolean {
+  return mimeType === "image/gif" || isVideoMime(mimeType);
 }
 
 /** True when digit keys should type into a field instead of setting a star rating. */
@@ -82,6 +90,7 @@ export function FullscreenViewer({
 }: FullscreenViewerProps) {
   const router = useRouter();
   const isVideo = isVideoMime(item.mime_type);
+  const isAnimated = isAnimatedMime(item.mime_type);
   const mediaSrc = `/api/media/${item.id}`;
 
   const [rating, setRating] = useState(item.rating);
@@ -90,6 +99,7 @@ export function FullscreenViewer({
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [selectedFolderId, setSelectedFolderId] = useState<number | "">(item.folder_id ?? "");
+  const [tagEditorOpen, setTagEditorOpen] = useState(false);
 
   const tagInputRef = useRef<HTMLInputElement>(null);
   const tagInputShouldFocusRef = useRef(false);
@@ -102,6 +112,7 @@ export function FullscreenViewer({
     setTagInput("");
     setError(null);
     setPending(false);
+    setTagEditorOpen(false);
     tagInputShouldFocusRef.current = false;
 
     const focusTagInput = () => {
@@ -165,6 +176,9 @@ export function FullscreenViewer({
   // rating unless the user is already typing a tag.
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
+      // The tag editor dialog owns the keyboard while it is open (Escape
+      // closes it, arrows move the caret in its fields, digits type).
+      if (tagEditorOpen) return;
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       if (e.isComposing) return;
 
@@ -194,7 +208,7 @@ export function FullscreenViewer({
     };
     window.addEventListener("keydown", handleKeyDown, true);
     return () => window.removeEventListener("keydown", handleKeyDown, true);
-  }, [backHref, previousHref, nextHref, router, handleRating, rating, pending]);
+  }, [backHref, previousHref, nextHref, router, handleRating, rating, pending, tagEditorOpen]);
 
   const handleAddTag = useCallback(async () => {
     const trimmed = tagInput.trim();
@@ -238,6 +252,29 @@ export function FullscreenViewer({
     },
     [item.id]
   );
+
+  // Tag changes made in the editor dialog: sync the badges and notify the grid.
+  const handleTagsChanged = useCallback(
+    (nextTags: TagRow[]) => {
+      setTags(nextTags);
+      window.dispatchEvent(
+        new CustomEvent("mediaTagsChanged", {
+          detail: { mediaId: item.id, hasTags: nextTags.length > 0 },
+        })
+      );
+    },
+    [item.id]
+  );
+
+  const handleTagEditorOpenChange = useCallback((open: boolean) => {
+    setTagEditorOpen(open);
+  }, []);
+
+  const handleTagEditorClosed = useCallback(() => {
+    // Hand the keyboard back to the inline tag field so the existing typing
+    // and 1-5 rating shortcuts keep working as before.
+    tagInputRef.current?.focus({ preventScroll: true });
+  }, []);
 
   const handleSort = useCallback(
     async (direction: "earlier" | "later") => {
@@ -492,6 +529,15 @@ export function FullscreenViewer({
               className="gap-1 bg-white/20 pr-1 text-white"
             >
               {tag.name}
+              {tag.source === "ai" && (
+                <span
+                  className="rounded bg-white/25 px-1 text-[9px] font-semibold tracking-wide uppercase"
+                  title="Applied by the AI"
+                  aria-label="Applied by the AI"
+                >
+                  AI
+                </span>
+              )}
               <button
                 type="button"
                 onClick={() => handleRemoveTag(tag.id)}
@@ -523,6 +569,28 @@ export function FullscreenViewer({
               +
             </button>
           </div>
+          <Button
+            variant="secondary"
+            size="xs"
+            onClick={() => setTagEditorOpen(true)}
+            className="bg-white/20 text-white hover:bg-white/30"
+            title="Edit tags"
+          >
+            <TagsIcon data-icon="inline-start" />
+            Edit tags
+          </Button>
+          {isAnimated && (
+            <a
+              href={`/api/ai/montage/${item.id}`}
+              target="_blank"
+              rel="noreferrer"
+              title="Preview what the AI sees"
+              className="inline-flex items-center gap-1 rounded bg-white/20 px-2 py-1 text-xs text-white transition-colors hover:bg-white/30"
+            >
+              <SparklesIcon className="size-3" aria-hidden />
+              AI montage
+            </a>
+          )}
         </div>
 
         {/* Move / Sort controls */}
@@ -617,6 +685,16 @@ export function FullscreenViewer({
         {error && <p className="mt-1 text-center text-xs text-red-400">{error}</p>}
         {pending && <p className="mt-1 text-center text-xs text-zinc-400">…</p>}
       </div>
+
+      <TagEditorDialog
+        open={tagEditorOpen}
+        onOpenChange={handleTagEditorOpenChange}
+        onClosed={handleTagEditorClosed}
+        mediaId={item.id}
+        mediaFilename={item.filename}
+        appliedTags={tags}
+        onTagsChanged={handleTagsChanged}
+      />
     </motion.div>
   );
 }

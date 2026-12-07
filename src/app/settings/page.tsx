@@ -3,7 +3,7 @@
 import { useState } from "react";
 import Link from "next/link";
 import { AnimatePresence, motion } from "motion/react";
-import { ArrowLeftIcon, Loader2Icon, Trash2Icon } from "lucide-react";
+import { ArrowLeftIcon, Loader2Icon, SparklesIcon, TagsIcon, Trash2Icon } from "lucide-react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 
@@ -51,10 +51,20 @@ export default function SettingsPage() {
       <header className="border-b bg-card/80 px-6 py-4 backdrop-blur-md">
         <div className="flex items-center justify-between">
           <h1 className="font-heading text-2xl font-bold tracking-tight">Settings</h1>
-          <Button variant="outline" size="sm" render={<Link href="/" />}>
-            <ArrowLeftIcon data-icon="inline-start" />
-            Back to Gallery
-          </Button>
+          <div className="flex items-center gap-2">
+            <Button variant="outline" size="sm" render={<Link href="/ai" />}>
+              <SparklesIcon data-icon="inline-start" />
+              AI Tagging
+            </Button>
+            <Button variant="outline" size="sm" render={<Link href="/tags" />}>
+              <TagsIcon data-icon="inline-start" />
+              Tag Vocabulary
+            </Button>
+            <Button variant="outline" size="sm" render={<Link href="/" />}>
+              <ArrowLeftIcon data-icon="inline-start" />
+              Back to Gallery
+            </Button>
+          </div>
         </div>
       </header>
 

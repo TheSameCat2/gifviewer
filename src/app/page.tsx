@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { FolderIcon, ListFilterIcon, SettingsIcon } from "lucide-react";
+import { FolderIcon, ListFilterIcon, SettingsIcon, SparklesIcon } from "lucide-react";
 import { getConfig } from "@/lib/config";
 import { getRootFolder, getFolderById, getFolderChildren, getMediaGridItems, getMediaCountByFolder, getAdjacentMediaIds, getAdjacentSearchMediaIds, getMediaPageForFolderItem, getMediaPageForSearchItem, getFolderBreadcrumbs, hasFolders, getAllFolders, searchMediaGridItems } from "@/lib/db/folders";
 import { getMediaById, getTagsForMedia } from "@/lib/db/media";
@@ -198,6 +198,10 @@ export default async function GalleryPage({ searchParams }: PageProps) {
                 Filter
               </Button>
             )}
+            <Button variant="outline" size="sm" render={<Link href="/ai" />}>
+              <SparklesIcon data-icon="inline-start" />
+              AI Tagging
+            </Button>
             <Button variant="outline" size="sm" render={<Link href="/settings" />}>
               <SettingsIcon data-icon="inline-start" />
               Settings

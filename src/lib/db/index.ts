@@ -97,10 +97,66 @@ function initializeSchema(database: Database.Database): void {
       source_relative_path TEXT NOT NULL,
       added_at TEXT DEFAULT (datetime('now'))
     );
+
+    -- Key/value store for application settings (AI endpoint, model, etc.)
+    CREATE TABLE IF NOT EXISTS app_settings (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL,
+      updated_at TEXT DEFAULT (datetime('now'))
+    );
+
+    -- Persistent AI auto-tagging jobs. A single worker process runs the
+    -- active job; the dashboard polls its progress through the API.
+    CREATE TABLE IF NOT EXISTS ai_jobs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      status TEXT NOT NULL DEFAULT 'queued',
+      scope_json TEXT NOT NULL DEFAULT '{}',
+      total INTEGER NOT NULL DEFAULT 0,
+      processed INTEGER NOT NULL DEFAULT 0,
+      succeeded INTEGER NOT NULL DEFAULT 0,
+      failed INTEGER NOT NULL DEFAULT 0,
+      skipped INTEGER NOT NULL DEFAULT 0,
+      tags_applied INTEGER NOT NULL DEFAULT 0,
+      batch_size INTEGER NOT NULL DEFAULT 1,
+      model TEXT NOT NULL DEFAULT '',
+      base_url TEXT NOT NULL DEFAULT '',
+      current_media_id INTEGER REFERENCES media(id) ON DELETE SET NULL,
+      error_message TEXT,
+      retry_of INTEGER,
+      heartbeat_at TEXT,
+      created_at TEXT DEFAULT (datetime('now')),
+      started_at TEXT,
+      paused_at TEXT,
+      finished_at TEXT,
+      updated_at TEXT DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS ai_job_items (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      job_id INTEGER NOT NULL REFERENCES ai_jobs(id) ON DELETE CASCADE,
+      media_id INTEGER NOT NULL REFERENCES media(id) ON DELETE CASCADE,
+      status TEXT NOT NULL DEFAULT 'pending',
+      attempts INTEGER NOT NULL DEFAULT 0,
+      error TEXT,
+      tags_json TEXT,
+      raw_response TEXT,
+      duration_ms INTEGER,
+      created_at TEXT DEFAULT (datetime('now')),
+      updated_at TEXT DEFAULT (datetime('now')),
+      UNIQUE (job_id, media_id)
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_ai_jobs_status ON ai_jobs(status, id);
+    CREATE INDEX IF NOT EXISTS idx_ai_job_items_job_status ON ai_job_items(job_id, status);
   `);
 
   // Run migrations for existing databases
   runMigrations(database);
+
+  // Indexes that depend on columns added by migrations must run afterwards.
+  database.exec(`
+    CREATE INDEX IF NOT EXISTS idx_media_ai_tagged ON media(ai_tagged_at);
+  `);
 }
 
 /**
@@ -120,6 +176,51 @@ function runMigrations(database: Database.Database): void {
   }
   if (!scanJobsColumns.find(c => c.name === "blurhashes_generated")) {
     database.exec("ALTER TABLE scan_jobs ADD COLUMN blurhashes_generated INTEGER DEFAULT 0");
+  }
+
+  // Migration 3: rich tag definitions used by the AI auto-tagger.
+  const tagColumns = database.prepare("PRAGMA table_info(tags)").all() as { name: string }[];
+  const tagColumnDefs: Array<[string, string]> = [
+    ["description", "TEXT"],
+    ["category", "TEXT"],
+    ["aliases", "TEXT"],
+    ["ai_enabled", "INTEGER DEFAULT 1"],
+    ["sort_order", "INTEGER DEFAULT 0"],
+    ["updated_at", "TEXT"],
+  ];
+  for (const [name, type] of tagColumnDefs) {
+    if (!tagColumns.find((c) => c.name === name)) {
+      database.exec(`ALTER TABLE tags ADD COLUMN ${name} ${type}`);
+    }
+  }
+
+  // Migration 4: provenance/confidence on media_tags plus AI bookkeeping on media.
+  const mediaTagColumns = database
+    .prepare("PRAGMA table_info(media_tags)")
+    .all() as { name: string }[];
+  const mediaTagDefs: Array<[string, string]> = [
+    ["source", "TEXT DEFAULT 'manual'"],
+    ["confidence", "REAL"],
+    ["updated_at", "TEXT"],
+  ];
+  for (const [name, type] of mediaTagDefs) {
+    if (!mediaTagColumns.find((c) => c.name === name)) {
+      database.exec(`ALTER TABLE media_tags ADD COLUMN ${name} ${type}`);
+    }
+  }
+
+  const mediaColumns2 = database.prepare("PRAGMA table_info(media)").all() as {
+    name: string;
+  }[];
+  const mediaDefs: Array<[string, string]> = [
+    ["ai_tagged_at", "TEXT"],
+    ["ai_model", "TEXT"],
+    ["ai_notes", "TEXT"],
+  ];
+  for (const [name, type] of mediaDefs) {
+    if (!mediaColumns2.find((c) => c.name === name)) {
+      database.exec(`ALTER TABLE media ADD COLUMN ${name} ${type}`);
+    }
   }
 }
 
