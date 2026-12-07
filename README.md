@@ -154,7 +154,7 @@ docker build -t localhost/gifviewer:latest .
 GIFVIEWER_IMAGE=localhost/gifviewer:latest docker compose up
 ```
 
-CI publishes a multi-arch image (`linux/amd64` + `linux/arm64`) suitable for most hosts.
+CI publishes a `linux/amd64` image for the x86 Unraid host. It is not built for arm64.
 
 ### Volumes
 
