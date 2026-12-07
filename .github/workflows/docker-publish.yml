@@ -1,3 +1,4 @@
+# linux/amd64 only. FFmpeg is installed from Debian trixie security updates.
 name: Build and Publish Docker Image
 
 on:
