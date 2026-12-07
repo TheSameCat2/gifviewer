@@ -191,6 +191,12 @@ function runMigrations(database: Database.Database): void {
   for (const [name, type] of tagColumnDefs) {
     if (!tagColumns.find((c) => c.name === name)) {
       database.exec(`ALTER TABLE tags ADD COLUMN ${name} ${type}`);
+      // Tags that already existed were typed by hand. Leave them out of the
+      // AI vocabulary (the column default is 1, which would opt them all in)
+      // until the owner enables them. Ratings and tag links are untouched.
+      if (name === "ai_enabled") {
+        database.exec("UPDATE tags SET ai_enabled = 0");
+      }
     }
   }
 

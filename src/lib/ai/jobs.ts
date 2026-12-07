@@ -124,7 +124,12 @@ export function getJobDetail(id: number, itemLimit = 200): AiJobDetail | null {
        FROM ai_job_items i
        LEFT JOIN media m ON m.id = i.media_id
        WHERE i.job_id = ?
-       ORDER BY i.id
+       ORDER BY CASE i.status
+                  WHEN 'failed' THEN 0
+                  WHEN 'running' THEN 1
+                  ELSE 2
+                END,
+                i.id DESC
        LIMIT ?`
     )
     .all(id, itemLimit) as Array<{
@@ -316,10 +321,19 @@ export function incrementJobCounters(
   }>
 ): void {
   const db = getDb();
+  const allowed = new Set([
+    "processed",
+    "succeeded",
+    "failed",
+    "skipped",
+    "tags_applied",
+  ]);
   const sets: string[] = [];
   const values: number[] = [];
   for (const [key, value] of Object.entries(counters)) {
-    if (!value) continue;
+    if (!allowed.has(key) || typeof value !== "number" || !Number.isFinite(value) || value === 0) {
+      continue;
+    }
     sets.push(`${key} = ${key} + ?`);
     values.push(value);
   }

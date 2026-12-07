@@ -15,7 +15,7 @@ import { execFile } from "child_process";
 import { promisify } from "util";
 import sharp from "sharp";
 import { getConfig } from "@/lib/config";
-import { resolveMediaPath } from "@/lib/media/pathing";
+import { getExtension, resolveMediaPath } from "@/lib/media/pathing";
 import type { MediaRow } from "@/lib/db/media";
 import type { AiSettings } from "./types";
 
@@ -274,34 +274,70 @@ async function extractVideoFrame(
   }
 }
 
+/** Duration in seconds, or null when ffprobe cannot read it. */
+async function probeDurationSeconds(srcPath: string): Promise<number | null> {
+  try {
+    const { stdout } = await execFileAsync(
+      "ffprobe",
+      [
+        "-v",
+        "error",
+        "-show_entries",
+        "format=duration",
+        "-of",
+        "default=noprint_wrappers=1:nokey=1",
+        srcPath,
+      ],
+      { timeout: 20_000, maxBuffer: 1024 * 1024 }
+    );
+    const value = parseFloat(String(stdout).trim());
+    return Number.isFinite(value) && value > 0 ? value : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Sample frames from a WebM video into a montage buffer. */
 async function buildVideoMontage(
   srcPath: string,
   settings: AiSettings,
   durationSecs: number | null
 ): Promise<{ buffer: Buffer; width: number; height: number; frameCount: number }> {
-  const duration =
-    durationSecs && durationSecs > 0 ? durationSecs : 5;
+  // Do not invent a duration. Seeking past the end fails the whole item, so an
+  // unknown length becomes a single frame at t=0 instead of a guessed 5s.
+  const known =
+    durationSecs && durationSecs > 0
+      ? durationSecs
+      : await probeDurationSeconds(srcPath);
+  const count = known ? settings.montageFrames : 1;
   const frames: MontageFrame[] = [];
-  const count = settings.montageFrames;
   for (let i = 0; i < count; i++) {
-    const t = duration * ((i + 0.5) / count);
-    const input = await extractVideoFrame(srcPath, t, settings.imageMaxDim);
+    const t = known
+      ? Math.min(known * ((i + 0.5) / count), Math.max(0, known - 0.05))
+      : 0;
+    let input: Buffer;
+    try {
+      input = await extractVideoFrame(srcPath, t, settings.imageMaxDim);
+    } catch (error) {
+      if (frames.length > 0) break;
+      throw error;
+    }
     const meta = await sharp(input).metadata();
     const width = meta.width ?? 1;
     const height = meta.height ?? 1;
     frames.push({
       input,
-      label: `${t.toFixed(1)}s`,
+      label: known ? `${t.toFixed(1)}s` : "0.0s",
       aspect: height / width,
     });
   }
+  if (frames.length === 0) throw new MontageError("No video frames extracted");
   const composed = await composeMontage(
     frames,
     settings.montageColumns,
     settings.imageMaxDim
   );
-  return { ...composed, frameCount: count };
+  return { ...composed, frameCount: frames.length };
 }
 
 function readIfFresh(cachePath: string): Buffer | null {
@@ -326,10 +362,13 @@ export async function buildMediaImagePayload(
   if (!srcPath) throw new MontageError("Media file not found");
 
   const mediaType = media.media_type ?? "image";
+  const ext = getExtension(media.relative_path || media.filename);
+  // Extension wins over a missing or stale media_type so a GIF is never sent
+  // as one still frame and a WebM is never handed to the still-image path.
   const kind =
-    mediaType === "animated"
+    mediaType === "animated" || ext === ".gif"
       ? "montage"
-      : mediaType === "video"
+      : mediaType === "video" || ext === ".webm"
         ? "video-montage"
         : "image";
   ensureCacheRoot();

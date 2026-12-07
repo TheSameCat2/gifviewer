@@ -20,6 +20,8 @@ services:
       - LMSTUDIO_BASE_URL=${LMSTUDIO_BASE_URL:-http://host.docker.internal:1234}
       - LMSTUDIO_API_KEY=${LMSTUDIO_API_KEY:-}
       - LMSTUDIO_MODEL=${LMSTUDIO_MODEL:-}
+      - LMSTUDIO_CONCURRENCY=${LMSTUDIO_CONCURRENCY:-1}
+      - LMSTUDIO_TIMEOUT_SECS=${LMSTUDIO_TIMEOUT_SECS:-300}
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes:

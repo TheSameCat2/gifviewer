@@ -15,8 +15,18 @@ import {
   listJobs,
   recoverStaleJobs,
 } from "./jobs";
+import { normalizeApiRoot } from "./endpoint";
 import { activeRunnerIds } from "./worker";
 import type { AiFolderOption, AiStatusResponse } from "./types";
+
+function sameEndpoint(left?: string, right?: string): boolean {
+  if (!left || !right) return false;
+  try {
+    return normalizeApiRoot(left) === normalizeApiRoot(right);
+  } catch {
+    return false;
+  }
+}
 
 export function getAiStatusResponse(): AiStatusResponse {
   // A job marked running without an in-process runner was interrupted by a
@@ -37,7 +47,7 @@ export function getAiStatusResponse(): AiStatusResponse {
 
   const connection = getCachedConnection();
   const settings = getAiSettings();
-  if (connection.baseUrl && connection.baseUrl !== settings.baseUrl) {
+  if (connection.baseUrl && !sameEndpoint(connection.baseUrl, settings.baseUrl)) {
     connection.ok = false;
     connection.error = `Settings point at ${settings.baseUrl}; test the connection again.`;
   }

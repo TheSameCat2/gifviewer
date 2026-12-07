@@ -3,6 +3,7 @@
  * LM Studio connection test result shown on the dashboard.
  */
 import { getDb } from "@/lib/db";
+import { assertEndpointUrl, normalizeApiRoot } from "./endpoint";
 import {
   AiConnectionInfo,
   AiSettings,
@@ -19,20 +20,50 @@ function clampNumber(value: unknown, fallback: number, min: number, max: number)
   return Math.min(max, Math.max(min, n));
 }
 
-function normalizeBaseUrl(value: string): string {
-  const trimmed = value.trim().replace(/\/+$/, "");
-  return trimmed;
+function envInt(name: string, fallback: number, min: number, max: number): number {
+  const raw = process.env[name];
+  if (raw === undefined || raw.trim() === "") return fallback;
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(max, Math.max(min, Math.round(n)));
+}
+
+/**
+ * Canonicalize a valid endpoint to its origin. An invalid value is returned
+ * trimmed so the dashboard can still display it; saving and requests reject it.
+ */
+function coerceBaseUrl(value: unknown, fallback: string): string {
+  const candidate =
+    typeof value === "string" && value.trim() ? value.trim() : fallback;
+  try {
+    return normalizeApiRoot(candidate);
+  } catch {
+    return candidate.replace(/\/+$/, "");
+  }
 }
 
 /** Pure defaults, with env overrides applied (server only). */
 export function getDefaultAiSettings(): AiSettings {
   return {
     ...DEFAULT_AI_SETTINGS,
-    baseUrl: normalizeBaseUrl(
-      process.env.LMSTUDIO_BASE_URL ?? DEFAULT_AI_SETTINGS.baseUrl
+    baseUrl: coerceBaseUrl(
+      process.env.LMSTUDIO_BASE_URL ?? DEFAULT_AI_SETTINGS.baseUrl,
+      DEFAULT_AI_SETTINGS.baseUrl
     ),
     apiKey: process.env.LMSTUDIO_API_KEY ?? "",
     model: process.env.LMSTUDIO_MODEL ?? "",
+    concurrency: envInt(
+      "LMSTUDIO_CONCURRENCY",
+      DEFAULT_AI_SETTINGS.concurrency,
+      1,
+      8
+    ),
+    timeoutSecs: envInt(
+      "LMSTUDIO_TIMEOUT_SECS",
+      DEFAULT_AI_SETTINGS.timeoutSecs,
+      10,
+      900
+    ),
   };
 }
 
@@ -55,14 +86,13 @@ export function normalizeAiSettings(input: unknown): AiSettings {
     Number.isInteger(folderIdRaw) && folderIdRaw > 0 ? folderIdRaw : null;
 
   return {
-    baseUrl: normalizeBaseUrl(
-      typeof raw.baseUrl === "string" && raw.baseUrl.trim()
-        ? raw.baseUrl
-        : base.baseUrl
-    ),
+    baseUrl: coerceBaseUrl(raw.baseUrl, base.baseUrl),
     apiKey: typeof raw.apiKey === "string" ? raw.apiKey : base.apiKey,
     model: typeof raw.model === "string" ? raw.model.trim() : base.model,
     batchSize: Math.round(clampNumber(raw.batchSize, base.batchSize, 1, 50)),
+    concurrency: Math.round(
+      clampNumber(raw.concurrency, base.concurrency, 1, 8)
+    ),
     montageFrames: Math.round(
       clampNumber(raw.montageFrames, base.montageFrames, 1, 24)
     ),
@@ -143,7 +173,15 @@ export function getAiSettings(): AiSettings {
 /** Merge and persist a partial settings patch, returning the normalized result. */
 export function saveAiSettings(patch: unknown): AiSettings {
   const current = readJsonSetting<Partial<AiSettings>>(SETTINGS_KEY) ?? {};
-  const merged = normalizeAiSettings({ ...getDefaultAiSettings(), ...current, ...(patch as object) });
+  const patchObject =
+    patch && typeof patch === "object" ? (patch as Record<string, unknown>) : {};
+  const merged = normalizeAiSettings({
+    ...getDefaultAiSettings(),
+    ...current,
+    ...patchObject,
+  });
+  // Reject before writing so a bad URL cannot replace a working endpoint.
+  assertEndpointUrl(merged.baseUrl);
   writeJsonSetting(SETTINGS_KEY, merged);
   return merged;
 }

@@ -113,7 +113,7 @@ export function formatScope(
   let label: string;
   switch (scope.type) {
     case "untagged":
-      label = "Untagged only";
+      label = "Not AI-tagged";
       break;
     case "folder": {
       const folder = folders.find((entry) => entry.id === scope.folderId);

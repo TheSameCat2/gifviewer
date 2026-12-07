@@ -23,9 +23,11 @@ A self-hosted media gallery for browsing mounted image and GIF collections via a
 | `DATA_ROOT` | `/data` (Docker) / `./data` (local) | Root for DB and thumbnails          |
 | `DB_PATH`   | `{DATA_ROOT}/gifviewer.db`     | Path to the SQLite database                       |
 | `THUMB_ROOT`| `{DATA_ROOT}/thumbnails`      | Path to the thumbnail cache                      |
-| `LMSTUDIO_BASE_URL` | `http://localhost:1234` | Default LM Studio OpenAI-compatible endpoint (can also be set in the AI dashboard) |
-| `LMSTUDIO_API_KEY`  | *(empty)*                  | Optional bearer token for the endpoint            |
+| `LMSTUDIO_BASE_URL` | `http://localhost:1234` | Default LM Studio endpoint. `http://host:1234` or `http://host:1234/v1` (the `/v1` suffix is stripped). Must be http or https with no other path. The dashboard can override it |
+| `LMSTUDIO_API_KEY`  | *(empty)*                  | Optional bearer token. LM Studio usually accepts a blank key |
 | `LMSTUDIO_MODEL`    | *(empty)*                  | Default model id; otherwise pick one in the dashboard |
+| `LMSTUDIO_CONCURRENCY` | `1`                    | Model requests in flight at once (1–8). Leave at 1 for a single local model |
+| `LMSTUDIO_TIMEOUT_SECS` | `300`                 | Per-request timeout in seconds (10–900). Montage building is not included |
 
 ## AI Auto-Tagging (LM Studio)
 
@@ -40,19 +42,23 @@ start LM Studio's local server with "Serve on Local Network" enabled.
    model to describe a small test image.
 4. Review the vocabulary at `/tags`: every AI-enabled tag, its description,
    category and aliases is included in the prompt for every request.
-5. Choose a scope (untagged, whole library, one folder, or retry failures),
-   optionally set a per-run limit, then **Start**. The worker runs in the Next.js
-   server process (one worker per instance); the job state is stored in SQLite so
-   Pause/Resume (and even a server restart) keep progress. After a restart an
-   interrupted job is marked paused and can be resumed from the dashboard.
+5. Choose a scope (not yet tagged by AI, whole library, one folder, or retry
+   failures), optionally set a per-run limit, then **Start**. Nothing is sent
+   until you press Start, Resume, or Retry — a scan and a server boot never
+   start a job. The worker runs in the Next.js server process; job state is
+   stored in SQLite so Pause/Resume survive a restart. After a restart an
+   interrupted job is marked paused and stays paused until you resume it.
 
 How media is prepared:
 
-- **GIFs** are sampled into a numbered frame montage with `sharp`; the montage
-  is exactly what the model receives and can be previewed at
+- **GIFs** are sampled into a numbered JPEG contact sheet with `sharp` (frames
+  are composited; the animated file itself is never uploaded). The sheet is
+  exactly what the model receives and can be previewed at
   `/api/ai/montage/<mediaId>`.
-- **Images** are resized to the configured longest edge.
-- **Videos** are sampled with `ffmpeg` (bundled in the Docker image).
+- **Images** are resized to the configured longest edge and re-encoded as JPEG.
+- **Videos** are sampled with `ffmpeg` (bundled in the Docker image). If the
+  duration is unknown, one frame at the start is sent instead of seeking past
+  the end of the file.
 
 The model must return JSON using only the allowed vocabulary. Aliases are
 resolved to canonical tag names; unknown names and low-confidence suggestions are
@@ -73,10 +79,30 @@ is much slower).
 ### AI configuration
 
 Most settings live in the dashboard and are stored in the `app_settings` table:
-batch size, montage frame count/columns, image size, max tags, confidence floor,
-temperature, timeout, JSON mode, existing-tag context, custom prompt notes,
-batch delay, failure aborts, and default scope. Environment variables provide
-defaults for new installs only.
+concurrency, batch size, montage frame count/columns, image size, max tags,
+confidence floor, temperature, timeout, JSON mode, existing-tag context, custom
+prompt notes, batch delay, failure aborts, and default scope. Environment
+variables are the defaults until you save the dashboard; after that the saved
+values win, including concurrency (`LMSTUDIO_CONCURRENCY`) and the request
+timeout (`LMSTUDIO_TIMEOUT_SECS`).
+
+"Not yet tagged by AI" means `ai_tagged_at` is empty. Files that already have
+manual tags are included; those tags are kept and are not overwritten.
+On an existing library, tags created before this feature are left **disabled
+for AI** so names you typed by hand are not suddenly sent to the model. Enable
+the ones you want in the tag editor, or load the starter vocabulary (only
+missing names are inserted, and those start enabled). Ratings are not modified.
+
+If the endpoint is down, refuses the connection, or exceeds the timeout, that
+item is recorded as a failure and the job keeps going. After the configured
+number of failures in a row (default 5) the job stops and the error is shown
+on the dashboard. An unreachable host does not crash the server.
+
+The server will not call a non-http(s) URL, a URL with a path other than
+`/v1`, or a link-local / cloud-metadata address, and it will not follow a
+redirect off the configured host. Loopback, LAN, and Tailscale addresses are
+allowed. Media is sent only to that endpoint, as a JPEG contact sheet or a
+resized JPEG, never as the original file.
 
 ## Testing AI Auto-Tagging
 
@@ -146,6 +172,25 @@ volumes:
 ```
 
 > **Note:** If the media root is mounted read-only, move and reorder operations will fail. Always use `rw` if you plan to move media through the UI.
+
+### AI tagging on Unraid
+
+Point the container at LM Studio on the host (or at a Tailscale HTTPS URL).
+These are the defaults the image ships with; the AI dashboard can change them
+later, and the saved values are kept in the `/data` volume.
+
+| Variable | Default in `docker-compose.yml` |
+| --- | --- |
+| `LMSTUDIO_BASE_URL` | `http://host.docker.internal:1234` |
+| `LMSTUDIO_API_KEY` | empty |
+| `LMSTUDIO_MODEL` | empty (pick a vision model in the dashboard) |
+| `LMSTUDIO_CONCURRENCY` | `1` |
+| `LMSTUDIO_TIMEOUT_SECS` | `300` |
+
+`host.docker.internal` is mapped to the host gateway in `docker-compose.yml`.
+On Unraid's docker UI, add the same variables and an extra host entry of
+`host.docker.internal:host-gateway` if you use that name. Jobs start only when
+you press Start on the AI page.
 
 ## Tech Stack
 

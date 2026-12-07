@@ -108,10 +108,14 @@ export function ConnectionCard({
     setLoadingModels(true);
     setModelsError(null);
     try {
-      const params = new URLSearchParams({ baseUrl: form.baseUrl });
-      if (form.apiKey.trim()) params.set("apiKey", form.apiKey);
-      const response = await fetch(`/api/ai/models?${params.toString()}`, {
+      const response = await fetch("/api/ai/models", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
         cache: "no-store",
+        body: JSON.stringify({
+          baseUrl: form.baseUrl,
+          apiKey: form.apiKey,
+        }),
       });
       const payload = (await response.json().catch(() => null)) as
         | { ok?: boolean; models?: AiModelInfo[]; error?: string }

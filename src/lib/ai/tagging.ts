@@ -52,7 +52,7 @@ export function formatVocabulary(vocabulary: TagDefinition[]): string {
 }
 
 export function buildSystemPrompt(settings: AiSettings): string {
-  const base = `You are an expert visual tagger for a private adult media library. You are given one image: either a montage of frames sampled from an animated clip (frames are numbered in reading order) or a single still image.
+  const base = `You are an expert visual tagger for a private adult media library. You are given one image: either a contact sheet of frames sampled from an animated clip or video (frames are numbered in reading order) or a single still image.
 
 Respond with STRICT JSON only — no markdown, no code fences, no commentary outside the JSON:
 {"tags":[{"name":"<exact allowed tag>","confidence":0.0}],"notes":"one short sentence"}
@@ -61,7 +61,7 @@ Rules:
 - Use ONLY tags from the ALLOWED TAGS list. Return the canonical tag name exactly as written. Aliases are listed only to help you recognise a tag; never return an alias.
 - Return at most ${settings.maxTags} tags. Prefer a few confident tags over many speculative ones.
 - Tags are additive: include ethnicity/appearance, hair, body/breasts, the sex act(s), position, setting, and production style only when clearly visible.
-- For a montage, consider all frames; a tag applies if it is clearly shown in at least one frame.
+- For a contact sheet, consider all frames; a tag applies if it is clearly shown in at least one frame.
 - Do not infer a tag from filename or framing alone; only tag what is visually evident.
 - confidence is a number from 0 to 1.
 - If the media is not adult content or cannot be classified, return {"tags":[],"notes":"reason"}.
@@ -73,18 +73,25 @@ Rules:
 export function buildUserPrompt(
   media: MediaRow,
   vocabulary: TagDefinition[],
-  existingTags: string[]
+  existingTags: string[],
+  kind?: "image" | "montage" | "video-montage"
 ): string {
-  const kindLabel =
-    media.media_type === "animated"
-      ? "animated clip (montage of sampled frames)"
+  const resolved =
+    kind ??
+    (media.media_type === "animated"
+      ? "montage"
       : media.media_type === "video"
-        ? "video (montage of sampled frames)"
+        ? "video-montage"
+        : "image");
+  const kindLabel =
+    resolved === "montage"
+      ? "animated clip (contact sheet of sampled frames)"
+      : resolved === "video-montage"
+        ? "video (contact sheet of sampled frames)"
         : "still image";
 
   const context: string[] = [
     `Media type: ${kindLabel}.`,
-    media.width && media.height ? `Source dimensions: ${media.width}x${media.height}.` : "",
     existingTags.length > 0
       ? `Tags already applied by a human (do not repeat them, but use them as context): ${existingTags.join(", ")}.`
       : "",
@@ -254,7 +261,12 @@ export async function tagMediaWithModel(
       content: [
         {
           type: "text",
-          text: buildUserPrompt(media, vocabulary, options.existingTags ?? []),
+          text: buildUserPrompt(
+            media,
+            vocabulary,
+            options.existingTags ?? [],
+            payload.kind
+          ),
         },
         { type: "image_url", image_url: { url: payload.dataUrl } },
       ],
@@ -300,7 +312,7 @@ export async function tagMediaWithModel(
     applied: matched.map((m) => m.tag),
     notes: parsed.notes,
     warnings,
-    rawContent: completion.content.slice(0, 4000),
+    rawContent: finalContent.slice(0, 4000),
     latencyMs: completion.latencyMs,
     montage: {
       width: payload.width,

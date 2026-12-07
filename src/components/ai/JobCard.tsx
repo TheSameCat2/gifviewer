@@ -97,7 +97,7 @@ export function JobCard({
     form.defaultScope === "failed" ? "untagged" : form.defaultScope;
   const startScopeLabel =
     startScope === "untagged"
-      ? `Untagged media (${formatNumber(status.library.untagged)} available)`
+      ? `Not AI-tagged (${formatNumber(status.library.untagged)} available)`
       : startScope === "all"
         ? `All media (${formatNumber(status.library.total)} items)`
         : form.defaultFolderId

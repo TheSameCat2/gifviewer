@@ -108,7 +108,7 @@ export function LibraryCard({ status, onRefreshStatus }: LibraryCardProps) {
       <dl className="grid grid-cols-2 gap-2">
         <SummaryStat label="Media items" value={library.total} />
         <SummaryStat label="AI tagged" value={library.aiTagged} tone="accent" />
-        <SummaryStat label="Untagged" value={library.untagged} />
+        <SummaryStat label="Not AI-tagged" value={library.untagged} />
         <SummaryStat label="Manually tagged" value={library.manuallyTagged} />
       </dl>
 
@@ -139,11 +139,12 @@ export function LibraryCard({ status, onRefreshStatus }: LibraryCardProps) {
             {formatNumber(vocabulary.total)}
           </p>
         </div>
-        {vocabulary.total === 0 ? (
+        {vocabulary.aiEnabled === 0 ? (
           <div className="mt-2">
             <p className="mb-2 text-xs text-muted-foreground">
-              No tags yet. Load the starter vocabulary to give the model a
-              curated tag list.
+              {vocabulary.total === 0
+                ? "No tags yet. Load the starter vocabulary to give the model a curated tag list."
+                : "None of the existing tags are enabled for AI. Load the starter vocabulary to add the curated list, then enable any tags you want the model to use."}
             </p>
             <Button
               type="button"

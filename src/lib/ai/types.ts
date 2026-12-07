@@ -35,6 +35,8 @@ export interface AiSettings {
   model: string;
   /** Number of media items fetched from the queue at a time. */
   batchSize: number;
+  /** How many model requests may be in flight at once. 1 for a single local model. */
+  concurrency: number;
   /** Animated GIF frames sampled into the montage. */
   montageFrames: number;
   /** Montage grid columns. */
@@ -200,6 +202,7 @@ export const DEFAULT_AI_SETTINGS: AiSettings = {
   apiKey: "",
   model: "",
   batchSize: 5,
+  concurrency: 1,
   montageFrames: 6,
   montageColumns: 3,
   imageMaxDim: 1024,
