@@ -32,7 +32,7 @@ interface SettingsCardProps {
 }
 
 const START_SCOPE_OPTIONS: Array<{ value: AiScopeType; label: string }> = [
-  { value: "untagged", label: "Untagged media only" },
+  { value: "untagged", label: "Not yet tagged by AI" },
   { value: "all", label: "All media (re-tag everything)" },
   { value: "folder", label: "A specific folder" },
 ];
@@ -88,6 +88,20 @@ export function SettingsCard({
             max={50}
             value={form.batchSize}
             onValueChange={(value) => onPatch({ batchSize: value })}
+          />
+        </Field>
+        <Field
+          label="Concurrency"
+          htmlFor="ai-concurrency"
+          hint="Model requests in flight at once (1–8). Use 1 for a single local model."
+        >
+          <NumberField
+            id="ai-concurrency"
+            integer
+            min={1}
+            max={8}
+            value={form.concurrency}
+            onValueChange={(value) => onPatch({ concurrency: value })}
           />
         </Field>
         <Field

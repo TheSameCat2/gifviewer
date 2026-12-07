@@ -175,6 +175,27 @@ async function main() {
   mock.stderr.on("data", (d) => process.stderr.write(`[mock] ${d}`));
 
   try {
+    const rejectedFile = await api("/api/ai/settings", {
+      method: "PUT",
+      body: JSON.stringify({ baseUrl: "file:///etc/passwd" }),
+    });
+    check(rejectedFile.status === 400, "non-http endpoint URL is rejected");
+
+    const rejectedMeta = await api("/api/ai/settings", {
+      method: "PUT",
+      body: JSON.stringify({ baseUrl: "http://169.254.169.254/latest/meta-data" }),
+    });
+    check(rejectedMeta.status === 400, "metadata endpoint URL is rejected");
+
+    const rejectedModels = await api(
+      `/api/ai/models?baseUrl=${encodeURIComponent("http://169.254.169.254")}`
+    );
+    check(
+      rejectedModels.json?.ok === false && !/ECONN|fetch failed/i.test(rejectedModels.json?.error || ""),
+      "model listing refuses link-local addresses without connecting",
+      rejectedModels.json?.error || rejectedModels.text
+    );
+
     await waitFor(
       async () => {
         try {
@@ -189,7 +210,7 @@ async function main() {
     check(true, "mock LM Studio is up");
 
     const settings = {
-      baseUrl: `http://127.0.0.1:${MOCK_PORT}`,
+      baseUrl: `http://127.0.0.1:${MOCK_PORT}/v1`,
       apiKey: "",
       model: "qwen-test-vl",
       batchSize: 4,
@@ -216,6 +237,12 @@ async function main() {
       body: JSON.stringify(settings),
     });
     check(save.ok && save.json.settings.model === "qwen-test-vl", "AI settings saved");
+    check(
+      save.json.settings.baseUrl === `http://127.0.0.1:${MOCK_PORT}`,
+      "saving a /v1 URL keeps the origin",
+      save.json.settings.baseUrl
+    );
+    check(save.json.settings.concurrency === 1, "concurrency defaults to 1");
 
     const models = await api(
       `/api/ai/models?baseUrl=${encodeURIComponent(settings.baseUrl)}`
@@ -230,6 +257,12 @@ async function main() {
       body: JSON.stringify(settings),
     });
     check(test.ok && test.json.ok && test.json.visionOk, "connection + vision probe succeeds", test.json.sample || test.json.error);
+    const statusAfterTest = await api("/api/ai/status");
+    check(
+      statusAfterTest.json?.connection?.ok === true,
+      "status stays connected when the saved URL was entered with /v1",
+      statusAfterTest.json?.connection?.error || ""
+    );
 
     const mediaCount = db
       .prepare("SELECT COUNT(*) AS c FROM media WHERE folder_id = ?")

@@ -8,6 +8,8 @@
 import { getDb } from "@/lib/db";
 import { getMediaById, getTagsForMedia } from "@/lib/db/media";
 import { getAiVocabulary } from "@/lib/db/tags";
+import { describeError } from "./client";
+import { assertEndpointUrl } from "./endpoint";
 import { getAiSettings } from "./settings";
 import { tagMediaWithModel } from "./tagging";
 import type { AiJobSummary, AiScope, AiSettings, TagDefinition } from "./types";
@@ -58,17 +60,59 @@ function nowIso(): string {
   return new Date().toISOString();
 }
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  if (ms <= 0) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new DOMException("The operation was aborted", "AbortError"));
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    if (signal?.aborted) {
+      onAbort();
+      return;
+    }
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
 }
 
-function errorMessage(error: unknown): string {
-  if (error instanceof Error) {
-    if (error.name === "AbortError") return "Cancelled";
-    if (error.name === "TimeoutError") return "Request timed out";
-    return error.message;
-  }
-  return String(error);
+/**
+ * Run `worker` over `items` with at most `concurrency` calls in flight.
+ * The first thrown error stops new work and is rethrown after in-flight calls finish.
+ */
+async function mapPool<T>(
+  items: T[],
+  concurrency: number,
+  worker: (item: T) => Promise<void>
+): Promise<void> {
+  if (items.length === 0) return;
+  let next = 0;
+  let firstError: unknown = null;
+  const width = Math.min(
+    Math.max(1, Number.isFinite(concurrency) ? Math.round(concurrency) : 1),
+    items.length
+  );
+  const runners = Array.from(
+    { length: width },
+    async () => {
+      while (firstError === null) {
+        const index = next;
+        next += 1;
+        if (index >= items.length) return;
+        try {
+          await worker(items[index]);
+        } catch (error) {
+          if (firstError === null) firstError = error;
+          return;
+        }
+      }
+    }
+  );
+  await Promise.all(runners);
+  if (firstError !== null) throw firstError;
 }
 
 /**
@@ -84,7 +128,7 @@ export function startAiJob(scope: AiScope): AiJobSummary {
   }
 
   const settings = getAiSettings();
-  if (!settings.baseUrl.trim()) throw new Error("LM Studio base URL is not set");
+  assertEndpointUrl(settings.baseUrl);
   if (!settings.model.trim()) {
     throw new Error("No model selected. Load a vision model in LM Studio and pick it in Settings.");
   }
@@ -138,7 +182,7 @@ function launch(jobId: number): void {
       try {
         updateJob(jobId, {
           status: "failed",
-          error_message: errorMessage(error),
+          error_message: describeError(error),
           finished_at: nowIso(),
         });
       } catch {
@@ -159,19 +203,22 @@ async function runJob(jobId: number, signal: AbortSignal): Promise<void> {
       started_at: job.started_at ?? nowIso(),
       heartbeat_at: nowIso(),
     });
+  } else if (job.status !== "running") {
+    if (job.status === "stopping") finalizeCancelled(jobId);
+    return;
   }
   markRunningItemsPending(jobId);
 
-  const settings = getAiSettings();
-  const vocabulary = getAiVocabulary();
   let consecutiveFailures = 0;
 
   try {
-    while (true) {
+    while (!signal.aborted) {
       const current = getJobInternal(jobId);
-      if (!current) break;
-      if (current.status !== "running") break;
+      if (!current || current.status !== "running") break;
 
+      // Re-read each batch so dashboard edits apply without restarting the job.
+      const settings = getAiSettings();
+      const vocabulary = getAiVocabulary();
       const batch = getNextPendingMedia(jobId, settings.batchSize);
       if (batch.length === 0) {
         const remaining = pendingItemCount(jobId);
@@ -186,11 +233,9 @@ async function runJob(jobId: number, signal: AbortSignal): Promise<void> {
         break;
       }
 
-      for (const media of batch) {
+      await mapPool(batch, settings.concurrency, async (media) => {
         const before = getJobInternal(jobId);
-        if (!before || before.status !== "running") break;
-        if (signal.aborted) break;
-
+        if (!before || before.status !== "running" || signal.aborted) return;
         const ok = await processMediaItem(
           jobId,
           media.id,
@@ -211,13 +256,12 @@ async function runJob(jobId: number, signal: AbortSignal): Promise<void> {
             );
           }
         }
-      }
+      });
 
+      const after = getJobInternal(jobId);
+      if (!after || after.status !== "running" || signal.aborted) break;
       if (settings.batchDelayMs > 0) {
-        await sleep(settings.batchDelayMs);
-      } else {
-        // Yield so API routes and the dev server stay responsive on large jobs.
-        await sleep(0);
+        await sleep(settings.batchDelayMs, signal);
       }
     }
   } catch (error) {
@@ -231,7 +275,7 @@ async function runJob(jobId: number, signal: AbortSignal): Promise<void> {
       }
       updateJob(jobId, {
         status: "failed",
-        error_message: errorMessage(error),
+        error_message: describeError(error),
         finished_at: nowIso(),
         current_media_id: null,
       });
@@ -301,7 +345,7 @@ async function processMediaItem(
     if (signal.aborted || (error instanceof Error && error.name === "AbortError")) {
       throw error;
     }
-    const message = errorMessage(error);
+    const message = describeError(error);
     markItemFailed(jobId, mediaId, message, Date.now() - started);
     incrementJobCounters(jobId, { processed: 1, failed: 1 });
     updateJob(jobId, {
@@ -328,6 +372,7 @@ export function resumeAiJob(jobId: number): AiJobSummary {
   const job = getJobInternal(jobId);
   if (!job) throw new Error("Job not found");
   if (job.status !== "paused") throw new Error(`Cannot resume a ${job.status} job`);
+  assertEndpointUrl(getAiSettings().baseUrl);
   const active = getActiveJob();
   if (active && active.id !== jobId) {
     throw new Error(`Job #${active.id} is already active`);

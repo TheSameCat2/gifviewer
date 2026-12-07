@@ -1,5 +1,6 @@
-# Build stage
-FROM node:20-bookworm AS builder
+# Build stage. Native addons (better-sqlite3, sharp) are compiled here so they
+# link against the same glibc as the trixie runtime.
+FROM node:20-trixie AS builder
 
 WORKDIR /app
 
@@ -16,65 +17,34 @@ RUN npm ci --prefer-offline
 COPY . .
 RUN npm run build
 
-# Official FFmpeg 9.1. Debian bookworm, trixie, and sid still ship ffmpeg
-# older than 9.1 and mark CVE-2026-135736 unfixed, so the runtime image does
-# not install the distro package. 9.1 rejects the deband coupling command that
-# caused the heap out-of-bounds write.
-FROM debian:bookworm AS ffmpeg
-
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    build-essential \
-    ca-certificates \
-    curl \
-    nasm \
-    pkg-config \
-    xz-utils \
-    libdav1d-dev \
-    libwebp-dev \
-    && rm -rf /var/lib/apt/lists/*
-
-WORKDIR /src
-
-ARG FFMPEG_VERSION=9.1
-ARG FFMPEG_SHA256=1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433
-
-RUN curl -fsSL -o ffmpeg.tar.xz "https://ffmpeg.org/releases/ffmpeg-${FFMPEG_VERSION}.tar.xz" \
-    && echo "${FFMPEG_SHA256}  ffmpeg.tar.xz" | sha256sum -c - \
-    && tar -xJf ffmpeg.tar.xz \
-    && cd "ffmpeg-${FFMPEG_VERSION}" \
-    && ./configure \
-        --prefix=/usr/local \
-        --disable-debug \
-        --disable-doc \
-        --disable-ffplay \
-        --disable-shared \
-        --enable-static \
-        --enable-libdav1d \
-        --enable-libwebp \
-        --pkg-config-flags=--static \
-    && make -j"$(nproc)" \
-    && make install \
-    && strip /usr/local/bin/ffmpeg /usr/local/bin/ffprobe \
-    && strings /usr/local/bin/ffmpeg | grep -F "coupling needs a pixel format without chroma subsampling" >/dev/null
-
-# Production stage
-FROM node:20-bookworm-slim AS runner
+# Production stage. FFmpeg comes from Debian trixie security updates
+# (DSA-6684-1 / CVE-2026-135736). The trixie suite itself is still
+# vulnerable; the official image enables trixie-security, and the version
+# check below fails the build if that update is missing. The ffmpeg package
+# provides ffprobe and pulls libdav1d and libwebp.
+FROM node:20-trixie-slim AS runner
 
 WORKDIR /app
 
-# Shared libraries for the FFmpeg build above. libdav1d decodes AV1 WebM
-# (the built-in AV1 decoder does not), and libwebp encodes video thumbnails.
-# The distro ffmpeg package is not installed.
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    libdav1d6 \
-    libwebp7 \
-    libwebpmux3 \
-    && rm -rf /var/lib/apt/lists/*
-
-COPY --from=ffmpeg /usr/local/bin/ffmpeg /usr/local/bin/ffmpeg
-COPY --from=ffmpeg /usr/local/bin/ffprobe /usr/local/bin/ffprobe
-
-RUN ffmpeg -version && ffprobe -version
+RUN set -eu; \
+    if ! grep -Rqs 'trixie-security' /etc/apt/sources.list.d /etc/apt/sources.list; then \
+      echo 'trixie-security apt source is not enabled' >&2; \
+      exit 1; \
+    fi; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends ffmpeg; \
+    rm -rf /var/lib/apt/lists/*; \
+    dpkg-query -W ffmpeg | cut -f2 > /tmp/ffmpeg-version.txt; \
+    echo "ffmpeg package $(cat /tmp/ffmpeg-version.txt)"; \
+    dpkg --compare-versions "$(cat /tmp/ffmpeg-version.txt)" ge '7:7.1.6-0+deb13u1'; \
+    rm -f /tmp/ffmpeg-version.txt; \
+    ffmpeg -version; \
+    ffprobe -version; \
+    ffmpeg -decoders > /tmp/ffmpeg-decoders.txt; \
+    grep -F libdav1d /tmp/ffmpeg-decoders.txt; \
+    ffmpeg -encoders > /tmp/ffmpeg-encoders.txt; \
+    grep -F libwebp /tmp/ffmpeg-encoders.txt; \
+    rm -f /tmp/ffmpeg-decoders.txt /tmp/ffmpeg-encoders.txt
 
 ENV NODE_ENV=production
 

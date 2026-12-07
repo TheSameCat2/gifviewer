@@ -130,7 +130,7 @@ export const STARTER_TAGS: SeedTag[] = [
   { name: "close-up", category: "Other", description: "Tight framing on genitals or the specific act.", aliases: "closeup, close up" },
   { name: "amateur", category: "Other", description: "Amateur / homemade production style.", aliases: "homemade, amateur-style" },
   { name: "professional", category: "Other", description: "Professional studio production.", aliases: "studio, pro" },
-  { name: "compilation", category: "Other", description: "Montage of multiple clips or performers.", aliases: "montage" },
+  { name: "compilation", category: "Other", description: "Sequence of multiple distinct clips or performers edited together.", aliases: "highlight reel" },
   { name: "vertical", category: "Other", description: "Vertical / portrait orientation video." },
   { name: "hd", category: "Other", description: "High-definition source (720p or better).", aliases: "high definition" },
 ];

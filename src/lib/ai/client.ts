@@ -7,7 +7,10 @@
  * `http://host:1234/v1`; both are normalized here.
  */
 import sharp from "sharp";
+import { assertResolvedHost, EndpointError, normalizeApiRoot } from "./endpoint";
 import type { AiConnectionInfo, AiModelInfo, AiSettings } from "./types";
+
+export { normalizeApiRoot };
 
 export class LmStudioError extends Error {
   status?: number;
@@ -21,9 +24,77 @@ export class LmStudioError extends Error {
   }
 }
 
-/** Strip trailing slashes and a trailing `/v1` so URL builders are predictable. */
-export function normalizeApiRoot(baseUrl: string): string {
-  return baseUrl.trim().replace(/\/+$/, "").replace(/\/v1$/, "");
+const REDIRECT_PATHS = new Set([
+  "/v1/models",
+  "/v1/chat/completions",
+  "/api/v0/models",
+]);
+
+/** Error text for logs and the dashboard, including the fetch cause (ECONNREFUSED, DNS, …). */
+export function describeError(error: unknown): string {
+  if (error instanceof Error) {
+    const cause = error.cause;
+    const causeName = cause instanceof Error ? cause.name : "";
+    if (error.name === "TimeoutError" || causeName === "TimeoutError") {
+      return "Request timed out";
+    }
+    if (error.name === "AbortError" || causeName === "AbortError") {
+      return "Cancelled";
+    }
+    if (
+      cause instanceof Error &&
+      cause.message &&
+      !error.message.includes(cause.message)
+    ) {
+      return `${error.message}: ${cause.message}`;
+    }
+    return error.message;
+  }
+  return String(error);
+}
+
+/**
+ * Fetch the configured endpoint. Redirects stay on the same origin and may
+ * only land on the three LM Studio paths this client calls.
+ */
+async function fetchLmStudio(
+  url: string,
+  init: RequestInit = {}
+): Promise<Response> {
+  const target = new URL(url);
+  await assertResolvedHost(target.hostname);
+  const response = await fetch(url, { ...init, redirect: "manual" });
+  if (response.status < 300 || response.status >= 400) return response;
+
+  const location = response.headers.get("location");
+  await response.body?.cancel().catch(() => undefined);
+  if (!location) {
+    throw new LmStudioError(
+      `LM Studio redirected without a Location header (HTTP ${response.status})`,
+      response.status
+    );
+  }
+  const next = new URL(location, url);
+  const method = (init.method ?? "GET").toUpperCase();
+  if (
+    next.origin !== target.origin ||
+    !REDIRECT_PATHS.has(next.pathname) ||
+    next.username ||
+    next.password
+  ) {
+    throw new LmStudioError(
+      "Refusing to follow a redirect off the configured LM Studio endpoint",
+      response.status
+    );
+  }
+  if (method !== "GET" && method !== "HEAD" && response.status !== 307 && response.status !== 308) {
+    throw new LmStudioError(
+      "Refusing to follow a redirect that would drop the request body",
+      response.status
+    );
+  }
+  await assertResolvedHost(next.hostname);
+  return fetch(next, { ...init, redirect: "error" });
 }
 
 export function modelsUrl(baseUrl: string): string {
@@ -77,7 +148,7 @@ export async function listModels(
 
   // Native endpoint: includes `type: "vlm"` for vision models.
   try {
-    const res = await fetch(nativeModelsUrl(settings.baseUrl), {
+    const res = await fetchLmStudio(nativeModelsUrl(settings.baseUrl), {
       headers,
       signal: AbortSignal.timeout(timeoutMs),
     });
@@ -95,11 +166,13 @@ export async function listModels(
           }));
       }
     }
-  } catch {
+  } catch (error) {
+    // A rejected endpoint is not a missing native API; don't try the other path.
+    if (error instanceof EndpointError) throw error;
     // Fall through to the OpenAI-compatible endpoint.
   }
 
-  const res = await fetch(modelsUrl(settings.baseUrl), {
+  const res = await fetchLmStudio(modelsUrl(settings.baseUrl), {
     headers,
     signal: AbortSignal.timeout(timeoutMs),
   });
@@ -165,7 +238,7 @@ export async function chatCompletion(
     if (!withJsonMode) delete payload.response_format;
     const signals: AbortSignal[] = [AbortSignal.timeout(timeoutMs)];
     if (opts.signal) signals.push(opts.signal);
-    return fetch(url, {
+    return fetchLmStudio(url, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -247,8 +320,9 @@ export async function testConnection(
   settings: AiSettings
 ): Promise<AiConnectionInfo> {
   const started = Date.now();
-  const baseUrl = normalizeApiRoot(settings.baseUrl);
+  let baseUrl = settings.baseUrl;
   try {
+    baseUrl = normalizeApiRoot(settings.baseUrl);
     const models = await listModels(settings);
     const result: AiConnectionInfo = {
       ok: true,
@@ -307,7 +381,7 @@ export async function testConnection(
     return {
       ok: false,
       baseUrl,
-      error: error instanceof Error ? error.message : String(error),
+      error: describeError(error),
       checkedAt: new Date().toISOString(),
       latencyMs: Date.now() - started,
     };
