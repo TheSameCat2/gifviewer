@@ -58,12 +58,13 @@ export function buildSystemPrompt(
   const base = `You are an expert visual tagger for a private adult media library. You are given one image: either a contact sheet of frames sampled from an animated clip or video (frames are numbered in reading order) or a single still image.
 
 Respond with STRICT JSON only — no markdown, no code fences, no commentary outside the JSON:
-{"tags":[{"name":"<exact allowed tag>","confidence":0.0}],"notes":"one short sentence"}
+{"people":{"women":0,"men":0},"position":"on back | on top | bent over | side | standing | none | unclear","acts":"one short list of what is physically happening","tags":[{"name":"<exact allowed tag>","confidence":0.0}],"notes":"one short sentence"}
+Fill people, position and acts before choosing tags. Count partly visible people. Tags must agree with these fields.
 
 Rules:
 - Use ONLY tags from the ALLOWED TAGS list. Return the canonical tag name exactly as written. Aliases are listed only to help you recognise a tag; never return an alias.
 - Return at most ${settings.maxTags} tags. Prefer a few confident tags over many speculative ones.
-- Include ethnicity/appearance, body/breasts, the sex act(s), position, setting, and production style only when clearly visible. Hair is NOT additive: return exactly one hair colour for the main woman (ignore men's hair) unless multiple women clearly differ; omit hair colour if the head is not visible, the clip is black-and-white or heavily tinted, or the colour is ambiguous.
+- Include appearance, body/breasts, the sex act(s), position, setting, and production style only when clearly visible. Hair is NOT additive: return exactly one hair colour for the main woman (ignore men's hair) unless multiple women clearly differ; omit hair colour if the head is not visible, the clip is black-and-white or heavily tinted, or the colour is ambiguous.
 - For a contact sheet, consider all frames; a tag applies only if it is clearly shown for the main subject in at least one frame.
 - If blowjob, deepthroat, facefucking, cunnilingus, rimming, atm or 69 applies, also include oral.
 - Act tags describe what is happening in frame; appearance tags are a separate axis. Prefer the most specific act tag but allow co-occurrence. Roughness tags (rough, spanking, hairpulling, choking, facefucking, apocalypse) need visible force. Cum tags (cumshot, facial, creampie, bukkake, titcum) need visible semen.
@@ -121,6 +122,10 @@ Classify the attached image using only the allowed tags. Return JSON only.`;
 interface ParsedResponse {
   suggestions: Array<{ name: string; confidence: number }>;
   notes: string | null;
+  /** Scene read before tags. Null when the model omits a field or it is unusable. */
+  people: { women: number; men: number } | null;
+  position: string | null;
+  acts: string | null;
 }
 
 function coerceConfidence(value: unknown): number {
@@ -128,6 +133,41 @@ function coerceConfidence(value: unknown): number {
   if (!Number.isFinite(n)) return 0.5;
   if (n > 1 && n <= 100) return n / 100;
   return Math.min(1, Math.max(0, n));
+}
+
+function readCount(value: unknown): number | null {
+  if (typeof value === "boolean") return null;
+  const n =
+    typeof value === "number"
+      ? value
+      : typeof value === "string" && value.trim()
+        ? Number(value.trim())
+        : NaN;
+  if (!Number.isFinite(n) || n < 0) return null;
+  return Math.trunc(n);
+}
+
+/** Keep scene fields when they are usable; never fail the tag parse because of them. */
+function readScene(obj: Record<string, unknown>): {
+  people: { women: number; men: number } | null;
+  position: string | null;
+  acts: string | null;
+} {
+  let people: { women: number; men: number } | null = null;
+  const rawPeople = obj.people;
+  if (rawPeople && typeof rawPeople === "object" && !Array.isArray(rawPeople)) {
+    const record = rawPeople as Record<string, unknown>;
+    const women = readCount(record.women);
+    const men = readCount(record.men);
+    if (women !== null && men !== null) people = { women, men };
+  }
+  const position =
+    typeof obj.position === "string" && obj.position.trim()
+      ? obj.position.trim()
+      : null;
+  const acts =
+    typeof obj.acts === "string" && obj.acts.trim() ? obj.acts.trim() : null;
+  return { people, position, acts };
 }
 
 /** Extract and parse the JSON object returned by the model. */
@@ -198,7 +238,7 @@ export function parseModelResponse(content: string): ParsedResponse {
         ? obj.reason.slice(0, 500)
         : null;
 
-  return { suggestions, notes };
+  return { suggestions, notes, ...readScene(obj) };
 }
 
 /** Resolve model suggestions against the vocabulary, de-duplicate, and cap. */
@@ -335,6 +375,7 @@ export async function tagMediaWithModel(
     applied: matched.map((m) => m.tag),
     notes: parsed.notes,
     warnings,
+    // Full model text, including people/position/acts. Not a rebuilt tag object.
     rawContent: finalContent.slice(0, 4000),
     latencyMs: completion.latencyMs,
     montage: {
