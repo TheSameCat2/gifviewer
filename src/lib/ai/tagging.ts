@@ -60,8 +60,10 @@ Respond with STRICT JSON only — no markdown, no code fences, no commentary out
 Rules:
 - Use ONLY tags from the ALLOWED TAGS list. Return the canonical tag name exactly as written. Aliases are listed only to help you recognise a tag; never return an alias.
 - Return at most ${settings.maxTags} tags. Prefer a few confident tags over many speculative ones.
-- Tags are additive: include ethnicity/appearance, hair, body/breasts, the sex act(s), position, setting, and production style only when clearly visible.
-- For a contact sheet, consider all frames; a tag applies if it is clearly shown in at least one frame.
+- Include ethnicity/appearance, body/breasts, the sex act(s), position, setting, and production style only when clearly visible. Hair is NOT additive: return exactly one hair colour for the main woman (ignore men's hair) unless multiple women clearly differ; omit hair colour if the head is not visible, the clip is black-and-white or heavily tinted, or the colour is ambiguous.
+- For a contact sheet, consider all frames; a tag applies only if it is clearly shown for the main subject in at least one frame.
+- If blowjob, deepthroat, facefucking, cunnilingus, rimming, atm or 69 applies, also include oral.
+- Act tags describe what is happening in frame; appearance tags are a separate axis. Prefer the most specific act tag but allow co-occurrence. Roughness tags (rough, spanking, hairpulling, choking, facefucking, apocalypse) need visible force. Cum tags (cumshot, facial, creampie, bukkake, titcum) need visible semen.
 - Do not infer a tag from filename or framing alone; only tag what is visually evident.
 - confidence is a number from 0 to 1.
 - If the media is not adult content or cannot be classified, return {"tags":[],"notes":"reason"}.
