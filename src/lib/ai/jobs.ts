@@ -221,6 +221,8 @@ export function resolveScopeMediaIds(
       )
       .all(...folderIds) as { id: number }[];
   } else if (scope.type === "untagged") {
+    // ai_tagged_at is the skip marker. resetAiAppliedTags clears it so a
+    // later untagged job processes the library again.
     rows = db
       .prepare(
         "SELECT id FROM media WHERE ai_tagged_at IS NULL ORDER BY id"

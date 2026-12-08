@@ -7,12 +7,21 @@ import {
   SparklesIcon,
   TagIcon,
   TagsIcon,
+  Trash2Icon,
   TriangleAlertIcon,
   XCircleIcon,
 } from "lucide-react";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { Card } from "./Card";
 import { formatNumber } from "./helpers";
 import { cn } from "@/lib/utils";
@@ -56,11 +65,42 @@ interface SeedResponse {
   error?: string;
 }
 
+interface ResetResponse {
+  ok?: boolean;
+  deleted?: number;
+  error?: string;
+}
+
+function confirmCopy(aiAppliedTags: number, manualAppliedTags: number): string {
+  const ai =
+    aiAppliedTags === 1
+      ? "1 AI-applied tag"
+      : `${formatNumber(aiAppliedTags)} AI-applied tags`;
+  const manual =
+    manualAppliedTags > 0
+      ? ` ${formatNumber(manualAppliedTags)} manual tag${
+          manualAppliedTags === 1 ? " is" : "s are"
+        } kept and will not be changed.`
+      : " Manual tags are kept and will not be changed.";
+  return `This will remove ${ai}.${manual} Items the tagger already processed will be eligible again, so the next job can start over.`;
+}
+
+function resultCopy(deleted: number): string {
+  const tags = deleted === 1 ? "1 AI tag" : `${formatNumber(deleted)} AI tags`;
+  return `Removed ${tags}. Manual tags were kept.`;
+}
+
 /** Vocabulary + library coverage summary. */
 export function LibraryCard({ status, onRefreshStatus }: LibraryCardProps) {
   const [seeding, setSeeding] = useState(false);
   const [seedError, setSeedError] = useState<string | null>(null);
   const [seedMessage, setSeedMessage] = useState<string | null>(null);
+  const [confirmOpen, setConfirmOpen] = useState(false);
+  const [resetting, setResetting] = useState(false);
+  const [resetError, setResetError] = useState<string | null>(null);
+  const [resetMessage, setResetMessage] = useState<string | null>(null);
+
+  const jobInProgress = status.activeJob;
 
   const { library, vocabulary, tagStats } = status;
   const taggedPercent =
@@ -95,6 +135,35 @@ export function LibraryCard({ status, onRefreshStatus }: LibraryCardProps) {
       );
     } finally {
       setSeeding(false);
+    }
+  }
+
+  async function handleReset() {
+    if (jobInProgress || resetting) return;
+    setResetting(true);
+    setResetError(null);
+    setResetMessage(null);
+    try {
+      const response = await fetch("/api/ai/tags/reset", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: "{}",
+      });
+      const payload = (await response.json().catch(() => null)) as
+        | ResetResponse
+        | null;
+      if (!response.ok || !payload?.ok || typeof payload.deleted !== "number") {
+        throw new Error(payload?.error ?? "Failed to delete AI tags");
+      }
+      setResetMessage(resultCopy(payload.deleted));
+      setConfirmOpen(false);
+      await onRefreshStatus();
+    } catch (caught) {
+      setResetError(
+        caught instanceof Error ? caught.message : "Failed to delete AI tags"
+      );
+    } finally {
+      setResetting(false);
     }
   }
 
@@ -215,6 +284,96 @@ export function LibraryCard({ status, onRefreshStatus }: LibraryCardProps) {
           </ul>
         )}
       </div>
+
+      <div className="mt-4 rounded-lg border border-destructive/30 bg-background/60 px-2.5 py-2.5">
+        <p className="text-xs text-muted-foreground">
+          Remove every tag the model applied so tagging can start over. Tags
+          you applied by hand are kept.
+        </p>
+        <Button
+          type="button"
+          variant="destructive"
+          size="sm"
+          className="mt-2"
+          disabled={Boolean(jobInProgress) || resetting}
+          onClick={() => {
+            setResetError(null);
+            setConfirmOpen(true);
+          }}
+        >
+          {resetting ? (
+            <Loader2Icon className="animate-spin" />
+          ) : (
+            <Trash2Icon />
+          )}
+          Delete all AI tags
+        </Button>
+        {jobInProgress ? (
+          <p className="mt-2 text-xs text-muted-foreground">
+            Job #{jobInProgress.id} is {jobInProgress.status}. Stop it before
+            deleting AI tags.
+          </p>
+        ) : null}
+        {resetError && !confirmOpen ? (
+          <Alert variant="destructive" className="mt-2">
+            <XCircleIcon />
+            <AlertTitle>Could not delete AI tags</AlertTitle>
+            <AlertDescription>{resetError}</AlertDescription>
+          </Alert>
+        ) : null}
+        {resetMessage ? (
+          <Alert className="mt-2">
+            <AlertDescription>{resetMessage}</AlertDescription>
+          </Alert>
+        ) : null}
+      </div>
+
+      <Dialog
+        open={confirmOpen}
+        onOpenChange={(open) => {
+          if (resetting) return;
+          setConfirmOpen(open);
+        }}
+      >
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Delete all AI tags?</DialogTitle>
+            <DialogDescription>
+              {confirmCopy(library.aiAppliedTags, library.manualAppliedTags)}
+            </DialogDescription>
+          </DialogHeader>
+          {resetError ? (
+            <Alert variant="destructive">
+              <XCircleIcon />
+              <AlertTitle>Could not delete AI tags</AlertTitle>
+              <AlertDescription>{resetError}</AlertDescription>
+            </Alert>
+          ) : null}
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setConfirmOpen(false)}
+              disabled={resetting}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              onClick={() => void handleReset()}
+              disabled={Boolean(jobInProgress) || resetting}
+            >
+              {resetting ? (
+                <Loader2Icon className="animate-spin" />
+              ) : (
+                <Trash2Icon />
+              )}
+              {resetting ? "Deleting…" : "Delete all AI tags"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       <div className="mt-4 flex flex-wrap items-center gap-x-3 gap-y-1 border-t pt-3 text-xs">
         <Link

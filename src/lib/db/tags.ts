@@ -3,7 +3,7 @@
  * aliases, AI eligibility) and per-tag usage statistics.
  */
 import { getDb } from "./index";
-import type { TagDefinition, TagCategory } from "@/lib/ai/types";
+import type { AiLibraryStats, TagDefinition, TagCategory } from "@/lib/ai/types";
 import { normalizeTagKey } from "@/lib/ai/vocabulary";
 
 interface TagDefinitionRow {
@@ -258,12 +258,7 @@ export function markMediaAiTagged(
 }
 
 /** Library-level AI coverage counts. */
-export function getAiLibraryStats(): {
-  total: number;
-  aiTagged: number;
-  untagged: number;
-  manuallyTagged: number;
-} {
+export function getAiLibraryStats(): AiLibraryStats {
   const db = getDb();
   const row = db
     .prepare(
@@ -282,11 +277,20 @@ export function getAiLibraryStats(): {
     untagged: number | null;
     manually_tagged: number | null;
   };
+  const links = db
+    .prepare(
+      `SELECT SUM(CASE WHEN source = 'ai' THEN 1 ELSE 0 END) AS ai_applied,
+              SUM(CASE WHEN COALESCE(source, 'manual') = 'manual' THEN 1 ELSE 0 END) AS manual_applied
+       FROM media_tags`
+    )
+    .get() as { ai_applied: number | null; manual_applied: number | null };
   return {
     total: row.total,
     aiTagged: row.ai_tagged ?? 0,
     untagged: row.untagged ?? 0,
     manuallyTagged: row.manually_tagged ?? 0,
+    aiAppliedTags: links.ai_applied ?? 0,
+    manualAppliedTags: links.manual_applied ?? 0,
   };
 }
 
