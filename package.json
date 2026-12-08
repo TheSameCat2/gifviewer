@@ -8,7 +8,8 @@
     "start": "next start",
     "lint": "eslint",
     "test": "node --experimental-strip-types --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./scripts/register-ts-hooks.mjs --test scripts/test-reset-ai-tags.mjs",
-    "test:ai": "node scripts/test-ai-tagging.mjs"
+    "test:ai": "node scripts/test-ai-tagging.mjs",
+    "test:prompt": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --test scripts/test-system-prompt.mjs"
   },
   "dependencies": {
     "@base-ui/react": "^1.6.0",
