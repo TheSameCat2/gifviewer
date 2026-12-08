@@ -123,22 +123,42 @@ async function composeMontage(
   }
   const canvasWidth = cols * tileWidth + gap * (cols - 1) + padding * 2;
 
+  const tiles = await Promise.all(
+    frames.map(async (frame, i) => {
+      const col = i % cols;
+      const row = Math.floor(i / cols);
+      const left = padding + col * (tileWidth + gap);
+      const top = padding + row * (tileHeight + gap);
+      const { data, info } = await sharp(frame.input, { animated: false })
+        .resize(tileWidth, tileHeight, {
+          fit: "contain",
+          background: { r: 11, g: 11, b: 13 },
+        })
+        .raw()
+        .toBuffer({ resolveWithObject: true });
+      return {
+        tile: {
+          input: data,
+          raw: {
+            width: info.width,
+            height: info.height,
+            channels: info.channels,
+          },
+          left,
+          top,
+        } as sharp.OverlayOptions,
+        label: {
+          input: labelSvg(tileWidth, tileHeight, frame.label),
+          left,
+          top,
+        } as sharp.OverlayOptions,
+      };
+    })
+  );
+
   const composites: sharp.OverlayOptions[] = [];
-  for (let i = 0; i < frames.length; i++) {
-    const frame = frames[i];
-    const col = i % cols;
-    const row = Math.floor(i / cols);
-    const left = padding + col * (tileWidth + gap);
-    const top = padding + row * (tileHeight + gap);
-    const tile = await sharp(frame.input, { animated: false })
-      .resize(tileWidth, tileHeight, {
-        fit: "contain",
-        background: { r: 11, g: 11, b: 13 },
-      })
-      .jpeg({ quality: 82 })
-      .toBuffer();
-    composites.push({ input: tile, left, top });
-    composites.push({ input: labelSvg(tileWidth, tileHeight, frame.label), left, top });
+  for (const entry of tiles) {
+    composites.push(entry.tile, entry.label);
   }
 
   const buffer = await sharp({
@@ -171,18 +191,18 @@ async function buildGifMontage(
   const indexes = sampleIndexes(pages, settings.montageFrames);
   const aspect = pageHeight / width;
 
-  const frames: MontageFrame[] = [];
-  for (let i = 0; i < indexes.length; i++) {
-    const page = indexes[i];
-    const input = await sharp(srcPath, {
-      animated: true,
-      page,
-      pages: 1,
+  const frames: MontageFrame[] = await Promise.all(
+    indexes.map(async (page, i) => {
+      const input = await sharp(srcPath, {
+        animated: true,
+        page,
+        pages: 1,
+      })
+        .png({ compressionLevel: 1 })
+        .toBuffer();
+      return { input, label: `${i + 1}/${indexes.length}`, aspect };
     })
-      .jpeg({ quality: 88 })
-      .toBuffer();
-    frames.push({ input, label: `${i + 1}/${indexes.length}`, aspect });
-  }
+  );
 
   const composed = await composeMontage(
     frames,
@@ -310,28 +330,44 @@ async function buildVideoMontage(
       ? durationSecs
       : await probeDurationSeconds(srcPath);
   const count = known ? settings.montageFrames : 1;
-  const frames: MontageFrame[] = [];
-  for (let i = 0; i < count; i++) {
-    const t = known
+  const timestamps = Array.from({ length: count }, (_, i) =>
+    known
       ? Math.min(known * ((i + 0.5) / count), Math.max(0, known - 0.05))
-      : 0;
-    let input: Buffer;
-    try {
-      input = await extractVideoFrame(srcPath, t, settings.imageMaxDim);
-    } catch (error) {
-      if (frames.length > 0) break;
-      throw error;
+      : 0
+  );
+  const extracted: Array<MontageFrame | null> = new Array(count).fill(null);
+  let firstError: unknown = null;
+  let nextIdx = 0;
+  const extractWorkers = Array.from(
+    { length: Math.min(4, count) },
+    async () => {
+      while (true) {
+        const i = nextIdx;
+        nextIdx += 1;
+        if (i >= count) return;
+        const t = timestamps[i];
+        try {
+          const input = await extractVideoFrame(srcPath, t, settings.imageMaxDim);
+          const meta = await sharp(input).metadata();
+          const width = meta.width ?? 1;
+          const height = meta.height ?? 1;
+          extracted[i] = {
+            input,
+            label: known ? `${t.toFixed(1)}s` : "0.0s",
+            aspect: height / width,
+          };
+        } catch (error) {
+          if (firstError === null) firstError = error;
+        }
+      }
     }
-    const meta = await sharp(input).metadata();
-    const width = meta.width ?? 1;
-    const height = meta.height ?? 1;
-    frames.push({
-      input,
-      label: known ? `${t.toFixed(1)}s` : "0.0s",
-      aspect: height / width,
-    });
+  );
+  await Promise.all(extractWorkers);
+  const frames = extracted.filter((f): f is MontageFrame => f !== null);
+  if (frames.length === 0) {
+    if (firstError) throw firstError;
+    throw new MontageError("No video frames extracted");
   }
-  if (frames.length === 0) throw new MontageError("No video frames extracted");
   const composed = await composeMontage(
     frames,
     settings.montageColumns,

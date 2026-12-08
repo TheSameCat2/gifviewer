@@ -51,7 +51,10 @@ export function formatVocabulary(vocabulary: TagDefinition[]): string {
   return lines.join("\n");
 }
 
-export function buildSystemPrompt(settings: AiSettings): string {
+export function buildSystemPrompt(
+  settings: AiSettings,
+  vocabulary?: TagDefinition[]
+): string {
   const base = `You are an expert visual tagger for a private adult media library. You are given one image: either a contact sheet of frames sampled from an animated clip or video (frames are numbered in reading order) or a single still image.
 
 Respond with STRICT JSON only — no markdown, no code fences, no commentary outside the JSON:
@@ -69,12 +72,23 @@ Rules:
 - If the media is not adult content or cannot be classified, return {"tags":[],"notes":"reason"}.
 - Never mention or describe minors; if a subject appears underage, return no tags and set notes to "possible minor - excluded".`;
   const extra = settings.promptNotes.trim();
-  return extra ? `${base}\n\nAdditional instructions from the library owner:\n${extra}` : base;
+  const sections = [base];
+  if (extra) {
+    sections.push(`Additional instructions from the library owner:\n${extra}`);
+  }
+  // Keep the static vocabulary in the system message so per-item user context
+  // (media type, existing human tags, image) never invalidates KV prefix cache.
+  if (vocabulary && vocabulary.length > 0) {
+    sections.push(
+      `ALLOWED TAGS (canonical name: description (aliases)):\n${formatVocabulary(vocabulary)}`
+    );
+  }
+  return sections.join("\n\n");
 }
 
 export function buildUserPrompt(
   media: MediaRow,
-  vocabulary: TagDefinition[],
+  _vocabulary: TagDefinition[],
   existingTags: string[],
   kind?: "image" | "montage" | "video-montage"
 ): string {
@@ -100,9 +114,6 @@ export function buildUserPrompt(
   ].filter(Boolean);
 
   return `${context.join("\n")}
-
-ALLOWED TAGS (canonical name: description (aliases)):
-${formatVocabulary(vocabulary)}
 
 Classify the attached image using only the allowed tags. Return JSON only.`;
 }
@@ -194,9 +205,10 @@ export function parseModelResponse(content: string): ParsedResponse {
 export function resolveSuggestions(
   parsed: ParsedResponse,
   vocabulary: TagDefinition[],
-  settings: AiSettings
+  settings: AiSettings,
+  precomputedIndex?: ReturnType<typeof buildVocabularyIndex>
 ): { matched: ModelTagSuggestion[]; warnings: string[] } {
-  const { byKey, byAlias } = buildVocabularyIndex(vocabulary);
+  const { byKey, byAlias } = precomputedIndex ?? buildVocabularyIndex(vocabulary);
   const seen = new Map<number, ModelTagSuggestion>();
   const warnings: string[] = [];
 
@@ -246,6 +258,8 @@ export async function tagMediaWithModel(
     existingTags?: string[];
     signal?: AbortSignal;
     apply?: boolean;
+    systemPrompt?: string;
+    vocabularyIndex?: ReturnType<typeof buildVocabularyIndex>;
   } = {}
 ): Promise<TagMediaResult> {
   if (vocabulary.length === 0) {
@@ -256,8 +270,10 @@ export async function tagMediaWithModel(
   if (!settings.model) throw new Error("No model selected");
 
   const payload = await buildMediaImagePayload(media, settings);
+  const systemPrompt =
+    options.systemPrompt ?? buildSystemPrompt(settings, vocabulary);
   const messages: ChatMessage[] = [
-    { role: "system", content: buildSystemPrompt(settings) },
+    { role: "system", content: systemPrompt },
     {
       role: "user",
       content: [
@@ -290,7 +306,12 @@ export async function tagMediaWithModel(
     );
   }
   const parsed = parseModelResponse(finalContent);
-  const { matched, warnings } = resolveSuggestions(parsed, vocabulary, settings);
+  const { matched, warnings } = resolveSuggestions(
+    parsed,
+    vocabulary,
+    settings,
+    options.vocabularyIndex
+  );
 
   if (options.apply !== false) {
     if (matched.length > 0) {

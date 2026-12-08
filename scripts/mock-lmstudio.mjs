@@ -87,7 +87,9 @@ const server = http.createServer(async (req, res) => {
     }
 
     const messages = Array.isArray(body.messages) ? body.messages : [];
+    const system = textOf(messages.find((m) => m.role === "system")?.content);
     const user = textOf(messages.find((m) => m.role === "user")?.content);
+    const promptText = `${system}\n${user}`;
     const image = hasImage(messages);
 
     if (!body.model) {
@@ -99,17 +101,17 @@ const server = http.createServer(async (req, res) => {
       });
     }
     // Probe requests (from /api/ai/test) have no ALLOWED TAGS vocabulary.
-    const isTagRequest = user.includes("ALLOWED TAGS");
+    const isTagRequest = promptText.includes("ALLOWED TAGS");
 
     // Verify the full vocabulary is included with every tagging request.
     if (isTagRequest) {
-      const vocabLines = (user.match(/^- .+/gm) || []).length;
+      const vocabLines = (promptText.match(/^- .+/gm) || []).length;
       if (vocabLines < 50) {
         return send(res, 400, {
           error: { message: `vocabulary too small (${vocabLines} tags)` },
         });
       }
-      if (!/showing-off/.test(user)) {
+      if (!/showing-off/.test(promptText)) {
         return send(res, 400, {
           error: { message: "expected starter tag showing-off in vocabulary" },
         });

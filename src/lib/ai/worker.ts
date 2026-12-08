@@ -7,11 +7,11 @@
  */
 import { getDb } from "@/lib/db";
 import { getMediaById, getTagsForMedia } from "@/lib/db/media";
-import { getAiVocabulary } from "@/lib/db/tags";
+import { buildVocabularyIndex, getAiVocabulary } from "@/lib/db/tags";
 import { describeError } from "./client";
 import { assertEndpointUrl } from "./endpoint";
 import { getAiSettings } from "./settings";
-import { tagMediaWithModel } from "./tagging";
+import { buildSystemPrompt, tagMediaWithModel } from "./tagging";
 import type { AiJobSummary, AiScope, AiSettings, TagDefinition } from "./types";
 import {
   createJob,
@@ -233,6 +233,9 @@ async function runJob(jobId: number, signal: AbortSignal): Promise<void> {
         break;
       }
 
+      const systemPrompt = buildSystemPrompt(settings, vocabulary);
+      const vocabularyIndex = buildVocabularyIndex(vocabulary);
+
       await mapPool(batch, settings.concurrency, async (media) => {
         const before = getJobInternal(jobId);
         if (!before || before.status !== "running" || signal.aborted) return;
@@ -241,7 +244,9 @@ async function runJob(jobId: number, signal: AbortSignal): Promise<void> {
           media.id,
           settings,
           vocabulary,
-          signal
+          signal,
+          systemPrompt,
+          vocabularyIndex
         );
         if (ok) {
           consecutiveFailures = 0;
@@ -306,7 +311,9 @@ async function processMediaItem(
   mediaId: number,
   settings: AiSettings,
   vocabulary: TagDefinition[],
-  signal: AbortSignal
+  signal: AbortSignal,
+  systemPrompt?: string,
+  vocabularyIndex?: ReturnType<typeof buildVocabularyIndex>
 ): Promise<boolean> {
   const media = getMediaById(mediaId);
   if (!media) {
@@ -326,6 +333,8 @@ async function processMediaItem(
     const result = await tagMediaWithModel(media, settings, vocabulary, {
       existingTags,
       signal,
+      systemPrompt,
+      vocabularyIndex,
     });
     markItemDone(
       jobId,

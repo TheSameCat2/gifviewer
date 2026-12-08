@@ -50,7 +50,7 @@ registerHooks({
   },
 });
 
-const { buildSystemPrompt } = await import(
+const { buildSystemPrompt, buildUserPrompt } = await import(
   pathToFileURL(path.join(root, "src/lib/ai/tagging.ts")).href
 );
 
@@ -98,4 +98,24 @@ test("promptNotes are appended only when they contain text", () => {
   );
   assert.equal(notes.includes("Hair is NOT additive"), true);
   assert.match(notes, /Return at most 4 tags/);
+});
+
+test("static vocabulary lives in system prompt so per-item user context does not bust KV prefix cache", () => {
+  const vocab = [
+    { id: 1, name: "blonde", category: "Hair", description: "Blonde hair", aliases: "blond" },
+    { id: 2, name: "outdoor", category: "Setting", description: "Outdoors", aliases: "" },
+  ];
+  const system = buildSystemPrompt({ maxTags: 8, promptNotes: "" }, vocab);
+  const user = buildUserPrompt(
+    { media_type: "animated" },
+    vocab,
+    ["blonde"],
+    "montage"
+  );
+
+  assert.equal(system.includes("ALLOWED TAGS"), true);
+  assert.equal(system.includes("- blonde: Blonde hair (aliases: blond)"), true);
+  assert.equal(user.includes("ALLOWED TAGS"), false);
+  assert.equal(user.includes("Media type: animated clip"), true);
+  assert.equal(user.includes("blonde"), true);
 });
