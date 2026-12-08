@@ -7,6 +7,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
+    "test": "node --experimental-strip-types --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./scripts/register-ts-hooks.mjs --test scripts/test-reset-ai-tags.mjs",
     "test:ai": "node scripts/test-ai-tagging.mjs"
   },
   "dependencies": {

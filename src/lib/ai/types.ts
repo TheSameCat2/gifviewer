@@ -167,6 +167,10 @@ export interface AiLibraryStats {
   aiTagged: number;
   untagged: number;
   manuallyTagged: number;
+  /** media_tags rows written by the model (source = 'ai'). */
+  aiAppliedTags: number;
+  /** media_tags rows a person applied (source is 'manual' or unset). */
+  manualAppliedTags: number;
 }
 
 export interface AiTagStat {
