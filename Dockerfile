@@ -1,6 +1,9 @@
 # Build stage. Native addons (better-sqlite3, sharp) are compiled here so they
 # link against the same glibc as the trixie runtime.
-FROM node:20-trixie AS builder
+# Node 24.24.0 LTS includes the December 9, 2026 security release. Node 20 is
+# end-of-life and has no patch for that release. The Debian trixie variant is
+# unchanged so ffmpeg still comes from trixie-security.
+FROM node:24.24.0-trixie AS builder
 
 WORKDIR /app
 
@@ -22,7 +25,7 @@ RUN npm run build
 # vulnerable; the official image enables trixie-security, and the version
 # check below fails the build if that update is missing. The ffmpeg package
 # provides ffprobe and pulls libdav1d and libwebp.
-FROM node:20-trixie-slim AS runner
+FROM node:24.24.0-trixie-slim AS runner
 
 WORKDIR /app
 
