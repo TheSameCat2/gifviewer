@@ -2,6 +2,7 @@
  * Database helpers for media table.
  */
 import { getDb } from "./index";
+import { recordAiTagConfirmation, recordAiTagRejection } from "./feedback";
 import fs from "node:fs";
 import path from "node:path";
 import { getConfig } from "@/lib/config";
@@ -118,29 +119,91 @@ export function addMediaTag(mediaId: number, tagName: string): TagRow[] {
   const trimmed = tagName.trim();
   if (!trimmed) return getTagsForMedia(mediaId);
 
-  // Insert or reuse tag (UNIQUE COLLATE NOCASE on name column handles case-insensitive reuse).
-  // Manually typed tags start out AI-disabled until the owner gives them a
-  // description (and enables them) in the tag editor.
-  db.prepare("INSERT OR IGNORE INTO tags (name, ai_enabled) VALUES (?, 0)").run(trimmed);
+  const apply = db.transaction(() => {
+    // Insert or reuse tag (UNIQUE COLLATE NOCASE on name column handles case-insensitive reuse).
+    // Manually typed tags start out AI-disabled until the owner gives them a
+    // description (and enables them) in the tag editor.
+    db.prepare("INSERT OR IGNORE INTO tags (name, ai_enabled) VALUES (?, 0)").run(trimmed);
 
-  // Get the tag id (handles case where a matching tag already exists)
-  const tag = db
-    .prepare("SELECT id, name, created_at FROM tags WHERE name = ? COLLATE NOCASE")
-    .get(trimmed) as TagRow;
+    const tag = db
+      .prepare("SELECT id FROM tags WHERE name = ? COLLATE NOCASE")
+      .get(trimmed) as { id: number } | undefined;
+    if (!tag) return;
 
-  if (tag) {
+    // A manual add of a tag the model already applied is a confirmation.
+    // The existing AI row is left as-is (INSERT OR IGNORE), so the badge
+    // and the reset behavior do not change.
+    recordAiTagConfirmation(db, mediaId, tag.id);
     db.prepare(
       "INSERT OR IGNORE INTO media_tags (media_id, tag_id, source) VALUES (?, ?, 'manual')"
     ).run(mediaId, tag.id);
-  }
+  });
+  apply();
 
   return getTagsForMedia(mediaId);
 }
 
-export function removeMediaTag(mediaId: number, tagId: number): TagRow[] {
+function isPositiveInt(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value > 0;
+}
+
+/**
+ * Tag ids from a removeTag request. `tagId` is the single-tag UI path.
+ * `tagIds` removes several at once. Invalid input returns null so the
+ * caller can reject the request without deleting anything.
+ */
+export function readRemoveTagIds(body: {
+  tagId?: unknown;
+  tagIds?: unknown;
+}): number[] | null {
+  const ids: number[] = [];
+  const hasTagId = body.tagId !== undefined;
+  const hasTagIds = body.tagIds !== undefined;
+  if (!hasTagId && !hasTagIds) return null;
+  if (hasTagId) {
+    if (!isPositiveInt(body.tagId)) return null;
+    ids.push(body.tagId);
+  }
+  if (hasTagIds) {
+    if (!Array.isArray(body.tagIds) || body.tagIds.length === 0) return null;
+    for (const value of body.tagIds) {
+      if (!isPositiveInt(value)) return null;
+      ids.push(value);
+    }
+  }
+  return ids;
+}
+
+/**
+ * Remove one or more tags from a media item. Each AI-sourced link is
+ * recorded as a rejection before it is deleted. Manual links are deleted
+ * with no feedback row. One transaction, so a bulk remove is all-or-nothing.
+ */
+export function removeMediaTags(mediaId: number, tagIds: number[]): TagRow[] {
   const db = getDb();
-  db.prepare("DELETE FROM media_tags WHERE media_id = ? AND tag_id = ?").run(mediaId, tagId);
+  const uniqueIds: number[] = [];
+  const seen = new Set<number>();
+  for (const tagId of tagIds) {
+    if (seen.has(tagId)) continue;
+    seen.add(tagId);
+    uniqueIds.push(tagId);
+  }
+
+  const remove = db.transaction(() => {
+    const deleteLink = db.prepare(
+      "DELETE FROM media_tags WHERE media_id = ? AND tag_id = ?"
+    );
+    for (const tagId of uniqueIds) {
+      recordAiTagRejection(db, mediaId, tagId);
+      deleteLink.run(mediaId, tagId);
+    }
+  });
+  remove();
   return getTagsForMedia(mediaId);
+}
+
+export function removeMediaTag(mediaId: number, tagId: number): TagRow[] {
+  return removeMediaTags(mediaId, [tagId]);
 }
 
 // --- Move / Sort helpers ---

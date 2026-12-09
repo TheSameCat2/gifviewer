@@ -7,6 +7,10 @@
  * tag those items again. Rows in `ai_jobs` / `ai_job_items` are history and
  * are not touched. Manual `media_tags` rows (source 'manual', or unset) are
  * never deleted.
+ *
+ * This is an automated reset, not a person judging a tag. It deletes AI
+ * links directly and must not write `ai_tag_feedback`. Human removals go
+ * through `removeMediaTags`.
  */
 import { getDb } from "@/lib/db";
 import { getDescendantFolderIds, getFolderById } from "@/lib/db/folders";
