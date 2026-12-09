@@ -228,6 +228,30 @@ function runMigrations(database: Database.Database): void {
       database.exec(`ALTER TABLE media ADD COLUMN ${name} ${type}`);
     }
   }
+
+  // Migration 5: append-only human judgments on AI-applied tags.
+  // CREATE TABLE IF NOT EXISTS is a catalog change. It does not read or
+  // rewrite media, tags, or media_tags, so it is safe on an existing library.
+  // No foreign keys: a rejection has to outlive the media_tags row it
+  // describes, and deleting a file or a tag must not erase training history
+  // or fail because feedback still points at it.
+  database.exec(`
+    CREATE TABLE IF NOT EXISTS ai_tag_feedback (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      media_id INTEGER NOT NULL,
+      tag_id INTEGER NOT NULL,
+      tag_name TEXT NOT NULL,
+      verdict TEXT NOT NULL CHECK (verdict IN ('reject', 'confirm')),
+      confidence REAL,
+      model TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_ai_tag_feedback_pair
+      ON ai_tag_feedback(media_id, tag_id);
+    CREATE INDEX IF NOT EXISTS idx_ai_tag_feedback_created
+      ON ai_tag_feedback(created_at, id);
+  `);
 }
 
 export interface DbStats {

@@ -4,7 +4,7 @@ import { createReadStream } from "node:fs";
 import { Readable } from "node:stream";
 import path from "node:path";
 import { NextResponse } from "next/server";
-import { getMediaById, updateMediaRating, getTagsForMedia, addMediaTag, removeMediaTag, moveMediaOneStep, deleteMedia } from "@/lib/db/media";
+import { getMediaById, updateMediaRating, getTagsForMedia, addMediaTag, readRemoveTagIds, removeMediaTags, moveMediaOneStep, deleteMedia } from "@/lib/db/media";
 import { getFolderById } from "@/lib/db/folders";
 import { resolveMediaPath } from "@/lib/media/pathing";
 import { getConfig } from "@/lib/config";
@@ -73,7 +73,15 @@ export async function PATCH(
     return NextResponse.json({ error: "Not found" }, { status: 404 });
   }
 
-  let body: { action?: string; rating?: number; tag?: string; tagId?: number; targetFolderId?: number; direction?: string };
+  let body: {
+    action?: string;
+    rating?: number;
+    tag?: string;
+    tagId?: number;
+    tagIds?: number[];
+    targetFolderId?: number;
+    direction?: string;
+  };
   try {
     body = await request.json();
   } catch {
@@ -99,10 +107,11 @@ export async function PATCH(
   }
 
   if (action === "removeTag") {
-    if (typeof body.tagId !== "number" || !Number.isInteger(body.tagId) || body.tagId <= 0) {
+    const tagIds = readRemoveTagIds(body);
+    if (!tagIds) {
       return NextResponse.json({ error: "tagId must be a positive integer" }, { status: 400 });
     }
-    const tags = removeMediaTag(parsedId, body.tagId);
+    const tags = removeMediaTags(parsedId, tagIds);
     return NextResponse.json({ ok: true, tags });
   }
 
