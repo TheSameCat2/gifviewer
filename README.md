@@ -157,7 +157,7 @@ GIFVIEWER_IMAGE=localhost/gifviewer:latest docker compose up
 
 CI publishes a `linux/amd64` image for the x86 Unraid host. It is not built for arm64. On Unraid, use the default x86_64 template.
 
-FFmpeg and ffprobe come from Debian trixie security updates, not a from-source build. The image is based on `node:20-trixie`, `apt-get update` runs before install, and the build fails unless the installed `ffmpeg` package is at least `7:7.1.6-0+deb13u1` (DSA-6684-1, the fix for CVE-2026-135736) and the libdav1d decoder and libwebp encoder are present.
+FFmpeg and ffprobe come from Debian trixie security updates, not a from-source build. The image is based on `node:24.24.0-trixie` (runtime stage `node:24.24.0-trixie-slim`), `apt-get update` runs before install, and the build fails unless the installed `ffmpeg` package is at least `7:7.1.6-0+deb13u1` (DSA-6684-1, the fix for CVE-2026-135736) and the libdav1d decoder and libwebp encoder are present. Node 24.24.0 is the December 9, 2026 LTS security release; Node 20 is end-of-life and has no build for that release.
 
 ### Volumes
 
