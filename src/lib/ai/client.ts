@@ -3,8 +3,9 @@
  *
  * LM Studio exposes `/v1/models` and `/v1/chat/completions`, and its native
  * REST API at `/api/v0/models` with model type information (llm / vlm).
- * The base URL may be entered either as `http://host:1234` or
- * `http://host:1234/v1`; both are normalized here.
+ * The base URL may be entered as `http://host:1234`, `http://host:1234/v1`,
+ * or a prefixed root such as `https://api.fireworks.ai/inference/v1`; the
+ * prefix is preserved and the `/v1` suffix is normalized here.
  */
 import sharp from "sharp";
 import { assertResolvedHost, EndpointError, normalizeApiRoot } from "./endpoint";
@@ -24,11 +25,18 @@ export class LmStudioError extends Error {
   }
 }
 
-const REDIRECT_PATHS = new Set([
-  "/v1/models",
-  "/v1/chat/completions",
-  "/api/v0/models",
-]);
+/** Paths (including any base path prefix) this client may call or follow. */
+function apiPaths(baseUrl: string): Set<string> {
+  const rootPath = new URL(normalizeApiRoot(baseUrl)).pathname.replace(
+    /\/$/,
+    ""
+  );
+  return new Set([
+    `${rootPath}/v1/models`,
+    `${rootPath}/v1/chat/completions`,
+    `${rootPath}/api/v0/models`,
+  ]);
+}
 
 /** Error text for logs and the dashboard, including the fetch cause (ECONNREFUSED, DNS, …). */
 export function describeError(error: unknown): string {
@@ -59,7 +67,8 @@ export function describeError(error: unknown): string {
  */
 async function fetchLmStudio(
   url: string,
-  init: RequestInit = {}
+  init: RequestInit = {},
+  allowedPaths: Set<string>
 ): Promise<Response> {
   const target = new URL(url);
   await assertResolvedHost(target.hostname);
@@ -78,7 +87,7 @@ async function fetchLmStudio(
   const method = (init.method ?? "GET").toUpperCase();
   if (
     next.origin !== target.origin ||
-    !REDIRECT_PATHS.has(next.pathname) ||
+    !allowedPaths.has(next.pathname) ||
     next.username ||
     next.password
   ) {
@@ -145,13 +154,18 @@ export async function listModels(
   timeoutMs = 10_000
 ): Promise<AiModelInfo[]> {
   const headers = { ...authHeaders(settings.apiKey) };
+  const allowedPaths = apiPaths(settings.baseUrl);
 
   // Native endpoint: includes `type: "vlm"` for vision models.
   try {
-    const res = await fetchLmStudio(nativeModelsUrl(settings.baseUrl), {
-      headers,
-      signal: AbortSignal.timeout(timeoutMs),
-    });
+    const res = await fetchLmStudio(
+      nativeModelsUrl(settings.baseUrl),
+      {
+        headers,
+        signal: AbortSignal.timeout(timeoutMs),
+      },
+      allowedPaths
+    );
     if (res.ok) {
       const data = (await res.json()) as {
         data?: Array<{ id?: string; type?: string; state?: string }>;
@@ -172,10 +186,14 @@ export async function listModels(
     // Fall through to the OpenAI-compatible endpoint.
   }
 
-  const res = await fetchLmStudio(modelsUrl(settings.baseUrl), {
-    headers,
-    signal: AbortSignal.timeout(timeoutMs),
-  });
+  const res = await fetchLmStudio(
+    modelsUrl(settings.baseUrl),
+    {
+      headers,
+      signal: AbortSignal.timeout(timeoutMs),
+    },
+    allowedPaths
+  );
   const data = await safeJson(res);
   if (!res.ok) {
     throw new LmStudioError(
@@ -218,6 +236,7 @@ export async function chatCompletion(
   const timeoutMs = opts.timeoutMs ?? settings.timeoutSecs * 1000;
   const started = Date.now();
   const url = completionsUrl(settings.baseUrl);
+  const allowedPaths = apiPaths(settings.baseUrl);
 
   const body: Record<string, unknown> = {
     model: settings.model,
@@ -238,15 +257,19 @@ export async function chatCompletion(
     if (!withJsonMode) delete payload.response_format;
     const signals: AbortSignal[] = [AbortSignal.timeout(timeoutMs)];
     if (opts.signal) signals.push(opts.signal);
-    return fetchLmStudio(url, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        ...authHeaders(settings.apiKey),
+    return fetchLmStudio(
+      url,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...authHeaders(settings.apiKey),
+        },
+        body: JSON.stringify(payload),
+        signal: AbortSignal.any(signals),
       },
-      body: JSON.stringify(payload),
-      signal: AbortSignal.any(signals),
-    });
+      allowedPaths
+    );
   };
 
   let res = await doFetch(opts.jsonMode ?? settings.jsonMode);

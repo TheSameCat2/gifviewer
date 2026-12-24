@@ -180,7 +180,7 @@ export function ConnectionCard({
   return (
     <Card
       title="Connection"
-      description="Point the tagger at an OpenAI-compatible endpoint (LM Studio)."
+      description="Point the tagger at an OpenAI-compatible endpoint (LM Studio, Fireworks)."
       icon={<PlugZapIcon className="size-4" />}
       action={<Badge variant={badge.variant}>{badge.icon}{badge.label}</Badge>}
     >
@@ -194,7 +194,7 @@ export function ConnectionCard({
         <Field
           label="Base URL"
           htmlFor="ai-base-url"
-          hint="Example: http://localhost:1234 or https://your-host.ts.net"
+          hint="Example: http://localhost:1234, https://your-host.ts.net, or https://api.fireworks.ai/inference/v1"
         >
           <TextInput
             id="ai-base-url"

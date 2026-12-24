@@ -11,8 +11,6 @@
 import dns from "dns/promises";
 import net from "net";
 
-const ALLOWED_PATHS = new Set(["", "/", "/v1", "/v1/"]);
-
 const BLOCKED_HOSTS = new Set([
   "metadata.google.internal",
   "metadata.goog",
@@ -66,9 +64,36 @@ function isCanonicalIpv4(ip: string): boolean {
   });
 }
 
+const SAFE_PATH_SEGMENT = /^[A-Za-z0-9._~-]+$/;
+
 /**
- * Accept `http://host:1234` and `http://host:1234/v1`. Reject other schemes,
- * credentials, query strings, and any other path so a saved URL cannot aim
+ * API root path for a base URL: the origin-relative prefix with a trailing
+ * `/v1` removed. Accepts `/`, `/v1`, and prefixed OpenAI-compatible roots such
+ * as Fireworks' `/inference/v1`. Returns null for any other path.
+ */
+function apiRootPath(pathname: string): string | null {
+  if (pathname === "" || pathname === "/") return "";
+  const trimmed = pathname.replace(/\/+$/, "");
+  if (!trimmed.endsWith("/v1")) return null;
+  const prefix = trimmed.slice(0, -"/v1".length);
+  if (prefix === "") return "";
+  const segments = prefix.split("/").slice(1);
+  if (
+    segments.length === 0 ||
+    segments.some(
+      (segment) =>
+        segment === "." || segment === ".." || !SAFE_PATH_SEGMENT.test(segment)
+    )
+  ) {
+    return null;
+  }
+  return prefix;
+}
+
+/**
+ * Accept `http://host:1234`, `http://host:1234/v1`, and prefixed roots such as
+ * `https://api.fireworks.ai/inference/v1`. Reject other schemes, credentials,
+ * query strings, and any path not ending in `/v1` so a saved URL cannot aim
  * requests at an arbitrary internal path.
  */
 export function assertEndpointUrl(baseUrl: string): URL {
@@ -90,8 +115,10 @@ export function assertEndpointUrl(baseUrl: string): URL {
   if (url.search) {
     throw new EndpointError("LM Studio base URL must not include a query string");
   }
-  if (!ALLOWED_PATHS.has(url.pathname)) {
-    throw new EndpointError("LM Studio base URL path must be empty or /v1");
+  if (apiRootPath(url.pathname) === null) {
+    throw new EndpointError(
+      "LM Studio base URL path must be empty or end in /v1"
+    );
   }
 
   const host = url.hostname.toLowerCase();
@@ -107,9 +134,11 @@ export function assertEndpointUrl(baseUrl: string): URL {
   return url;
 }
 
-/** Origin of a valid endpoint, with a trailing `/v1` removed. */
+/** Origin and path prefix of a valid endpoint, with a trailing `/v1` removed. */
 export function normalizeApiRoot(baseUrl: string): string {
-  return assertEndpointUrl(baseUrl).origin;
+  const url = assertEndpointUrl(baseUrl);
+  const prefix = apiRootPath(url.pathname) ?? "";
+  return `${url.origin}${prefix}`;
 }
 
 /** Refuse hosts that resolve only to a blocked address. IP literals are checked as-is. */

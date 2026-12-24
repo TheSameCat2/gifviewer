@@ -23,7 +23,7 @@ A self-hosted media gallery for browsing mounted image and GIF collections via a
 | `DATA_ROOT` | `/data` (Docker) / `./data` (local) | Root for DB and thumbnails          |
 | `DB_PATH`   | `{DATA_ROOT}/gifviewer.db`     | Path to the SQLite database                       |
 | `THUMB_ROOT`| `{DATA_ROOT}/thumbnails`      | Path to the thumbnail cache                      |
-| `LMSTUDIO_BASE_URL` | `http://localhost:1234` | Default LM Studio endpoint. `http://host:1234` or `http://host:1234/v1` (the `/v1` suffix is stripped). Must be http or https with no other path. The dashboard can override it |
+| `LMSTUDIO_BASE_URL` | `http://localhost:1234` | Default OpenAI-compatible endpoint. `http://host:1234`, `http://host:1234/v1`, or a prefixed root such as `https://api.fireworks.ai/inference/v1` (a trailing `/v1` is stripped and the prefix is kept). Must be http or https, with no query string. The dashboard can override it |
 | `LMSTUDIO_API_KEY`  | *(empty)*                  | Optional bearer token. LM Studio usually accepts a blank key |
 | `LMSTUDIO_MODEL`    | *(empty)*                  | Default model id; otherwise pick one in the dashboard |
 | `LMSTUDIO_CONCURRENCY` | `1`                    | Model requests in flight at once (1–8). Leave at 1 for a single local model |
@@ -36,8 +36,10 @@ The gallery can tag media automatically with a local vision model served by
 start LM Studio's local server with "Serve on Local Network" enabled.
 
 1. Open **AI Tagging** in the header (or `/ai`).
-2. Set the endpoint (`http://host:1234` or an HTTPS reverse proxy such as a
-   Tailscale serve URL), load the model list, and pick the vision model.
+2. Set the endpoint (`http://host:1234`, an HTTPS reverse proxy such as a
+   Tailscale serve URL, or a hosted OpenAI-compatible endpoint such as
+   `https://api.fireworks.ai/inference/v1` with its API key), load the model
+   list, and pick the vision model.
 3. Click **Test connection** — the dashboard verifies `/v1/models` and asks the
    model to describe a small test image.
 4. Review the vocabulary at `/tags`: every AI-enabled tag, its description,
