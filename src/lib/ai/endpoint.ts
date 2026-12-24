@@ -68,14 +68,15 @@ const SAFE_PATH_SEGMENT = /^[A-Za-z0-9._~-]+$/;
 
 /**
  * API root path for a base URL: the origin-relative prefix with a trailing
- * `/v1` removed. Accepts `/`, `/v1`, and prefixed OpenAI-compatible roots such
- * as Fireworks' `/inference/v1`. Returns null for any other path.
+ * `/v1` removed. Accepts `/`, `/v1`, prefixed roots such as Fireworks'
+ * `/inference/v1`, and the normalized form `/inference` those save as.
+ * Returns null for any path with unsafe segments.
  */
 function apiRootPath(pathname: string): string | null {
   if (pathname === "" || pathname === "/") return "";
-  const trimmed = pathname.replace(/\/+$/, "");
-  if (!trimmed.endsWith("/v1")) return null;
-  const prefix = trimmed.slice(0, -"/v1".length);
+  let prefix = pathname.replace(/\/+$/, "");
+  if (prefix === "") return "";
+  if (prefix.endsWith("/v1")) prefix = prefix.slice(0, -"/v1".length);
   if (prefix === "") return "";
   const segments = prefix.split("/").slice(1);
   if (
@@ -93,7 +94,7 @@ function apiRootPath(pathname: string): string | null {
 /**
  * Accept `http://host:1234`, `http://host:1234/v1`, and prefixed roots such as
  * `https://api.fireworks.ai/inference/v1`. Reject other schemes, credentials,
- * query strings, and any path not ending in `/v1` so a saved URL cannot aim
+ * query strings, and paths with unsafe segments so a saved URL cannot aim
  * requests at an arbitrary internal path.
  */
 export function assertEndpointUrl(baseUrl: string): URL {
@@ -117,7 +118,7 @@ export function assertEndpointUrl(baseUrl: string): URL {
   }
   if (apiRootPath(url.pathname) === null) {
     throw new EndpointError(
-      "LM Studio base URL path must be empty or end in /v1"
+      "LM Studio base URL path contains unsafe segments"
     );
   }
 
