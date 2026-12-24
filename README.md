@@ -99,7 +99,9 @@ missing names are inserted, and those start enabled). Ratings are not modified.
 If the endpoint is down, refuses the connection, or exceeds the timeout, that
 item is recorded as a failure and the job keeps going. After the configured
 number of failures in a row (default 5) the job stops and the error is shown
-on the dashboard. An unreachable host does not crash the server.
+on the dashboard. An unreachable host does not crash the server. A 429 rate
+limit is retried up to five times, waiting for the endpoint's `Retry-After`
+header (or its body hint) before counting the item as a failure.
 
 The server will not call a non-http(s) URL, a URL with a path other than
 `/v1`, or a link-local / cloud-metadata address, and it will not follow a

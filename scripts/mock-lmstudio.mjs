@@ -4,12 +4,14 @@
  *
  * Usage: node scripts/mock-lmstudio.mjs [port]
  * Env: MOCK_DELAY_MS=300 (per chat request), MOCK_FAIL=1 (always 500)
+ *      MOCK_429_COUNT=2 (first two chat requests return 429 with Retry-After)
  */
 import http from "node:http";
 
 const port = Number(process.argv[2] || process.env.MOCK_PORT || 4599);
 const delayMs = Number(process.env.MOCK_DELAY_MS || 0);
 const fail = process.env.MOCK_FAIL === "1";
+let rateLimitRemaining = Math.max(0, Number(process.env.MOCK_429_COUNT || 0));
 
 const MODELS = [
   { id: "qwen-test-vl", object: "model", type: "vlm", state: "loaded" },
@@ -81,6 +83,15 @@ const server = http.createServer(async (req, res) => {
 
     if (fail) {
       return send(res, 500, { error: { message: "mock failure" } });
+    }
+    if (rateLimitRemaining > 0) {
+      rateLimitRemaining -= 1;
+      return send(
+        res,
+        429,
+        { error: { message: "Rate limit exceeded; retry after 1 seconds." } },
+        { "Retry-After": "1" }
+      );
     }
     if (delayMs > 0) {
       await new Promise((resolve) => setTimeout(resolve, delayMs));

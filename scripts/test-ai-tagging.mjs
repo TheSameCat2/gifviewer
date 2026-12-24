@@ -168,7 +168,7 @@ async function main() {
 
   // Start mock LM Studio.
   const mock = spawn(process.execPath, [path.join(__dirname, "mock-lmstudio.mjs"), String(MOCK_PORT)], {
-    env: { ...process.env, MOCK_DELAY_MS: "180" },
+    env: { ...process.env, MOCK_DELAY_MS: "180", MOCK_429_COUNT: "2" },
     stdio: ["ignore", "pipe", "pipe"],
   });
   mock.stdout.on("data", (d) => process.stdout.write(`[mock] ${d}`));

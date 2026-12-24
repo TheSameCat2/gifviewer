@@ -227,6 +227,54 @@ export interface ChatCompletionResult {
   latencyMs: number;
 }
 
+const MAX_RATE_LIMIT_RETRIES = 5;
+const MAX_RATE_LIMIT_WAIT_MS = 120_000;
+
+function parseRetryAfterMs(value: string | null): number | null {
+  if (!value) return null;
+  const trimmed = value.trim();
+  if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
+    return Math.max(0, Math.ceil(Number(trimmed) * 1000));
+  }
+  const timestamp = Date.parse(trimmed);
+  if (Number.isFinite(timestamp)) {
+    return Math.max(0, timestamp - Date.now());
+  }
+  return null;
+}
+
+/** How long to wait before retrying a 429: Retry-After, the body hint, or backoff. */
+function rateLimitDelayMs(res: Response, data: unknown, attempt: number): number {
+  const headerMs = parseRetryAfterMs(res.headers.get("retry-after"));
+  if (headerMs !== null) return Math.min(headerMs, MAX_RATE_LIMIT_WAIT_MS);
+
+  const message = extractErrorMessage(data, "");
+  const match = message.match(/retry after\s+(\d+(?:\.\d+)?)\s*(?:s\b|sec|seconds?)/i);
+  if (match) {
+    return Math.min(Number(match[1]) * 1000, MAX_RATE_LIMIT_WAIT_MS);
+  }
+  return Math.min(1000 * 2 ** attempt, 30_000);
+}
+
+function waitForRetry(ms: number, signal?: AbortSignal): Promise<void> {
+  if (ms <= 0) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new DOMException("The operation was aborted", "AbortError"));
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    if (signal?.aborted) {
+      onAbort();
+      return;
+    }
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
 /** POST a chat completion, retrying once without response_format if rejected. */
 export async function chatCompletion(
   settings: AiSettings,
@@ -272,15 +320,32 @@ export async function chatCompletion(
     );
   };
 
-  let res = await doFetch(opts.jsonMode ?? settings.jsonMode);
-  let data = await safeJson(res);
+  let jsonMode = opts.jsonMode ?? settings.jsonMode;
+  let rateLimitRetries = 0;
+  let res: Response;
+  let data: unknown;
+  for (;;) {
+    res = await doFetch(jsonMode);
+    data = await safeJson(res);
 
-  if (!res.ok && body.response_format) {
-    const message = extractErrorMessage(data, "");
-    if (/response_format|json_object|json mode|unsupported/i.test(message)) {
-      res = await doFetch(false);
-      data = await safeJson(res);
+    if (!res.ok && jsonMode) {
+      const message = extractErrorMessage(data, "");
+      if (/response_format|json_object|json mode|unsupported/i.test(message)) {
+        jsonMode = false;
+        continue;
+      }
     }
+
+    if (res.status === 429 && rateLimitRetries < MAX_RATE_LIMIT_RETRIES) {
+      const waitMs = rateLimitDelayMs(res, data, rateLimitRetries);
+      rateLimitRetries += 1;
+      console.warn(
+        `[ai-client] rate limited; retry ${rateLimitRetries}/${MAX_RATE_LIMIT_RETRIES} in ${Math.round(waitMs / 1000)}s`
+      );
+      await waitForRetry(waitMs, opts.signal);
+      continue;
+    }
+    break;
   }
 
   if (!res.ok) {
