@@ -110,7 +110,9 @@ export function normalizeAiSettings(input: unknown): AiSettings {
     )
       ? (raw.reasoningEffort as AiSettings["reasoningEffort"])
       : base.reasoningEffort,
-    maxTokens: Math.round(clampNumber(raw.maxTokens, base.maxTokens, 64, 8192)),
+    maxTokens: Math.round(
+      clampNumber(raw.maxTokens, base.maxTokens, 64, Number.MAX_SAFE_INTEGER)
+    ),
     timeoutSecs: Math.round(
       clampNumber(raw.timeoutSecs, base.timeoutSecs, 10, 900)
     ),

@@ -314,13 +314,12 @@ export function SettingsCard({
           <Field
             label="Max tokens"
             htmlFor="ai-max-tokens"
-            hint="Completion budget per request (64–8192)."
+            hint="Completion budget per request (min 64; the model's own limit applies)."
           >
             <NumberField
               id="ai-max-tokens"
               integer
               min={64}
-              max={8192}
               value={form.maxTokens}
               onValueChange={(value) => onPatch({ maxTokens: value })}
             />
